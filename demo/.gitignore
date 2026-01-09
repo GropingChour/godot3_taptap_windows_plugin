@@ -1,1 +1,6 @@
 .import/
+addons/godot3_taptap/bin/*.dll
+addons/godot3_taptap/bin/*.exp
+addons/godot3_taptap/bin/*.lib
+addons/godot3_taptap/bin/*.pdb
+addons/godot3_taptap/bin/*.so

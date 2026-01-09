@@ -1,0 +1,20 @@
+CompileFlags:
+  Add:
+    - -std=c++17
+    - -D_WIN32
+    - -D_MSC_VER=1930
+  Include:
+    - godot-cpp/godot-headers
+    - godot-cpp/include
+    - godot-cpp/include/core
+    - godot-cpp/include/gen
+    - src
+    - sdk
+  ParameterHints: true
+  TypeHints: true
+
+Hover:
+  ShowAKA: true
+
+Index:
+  Background: Build

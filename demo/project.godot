@@ -11,6 +11,7 @@ config_version=4
 [application]
 
 config/name="godot3_taptap_windows_demo"
+run/main_scene="res://Main.tscn"
 config/icon="res://icon.png"
 
 [autoload]
@@ -20,3 +21,7 @@ TapTap="*res://addons/godot3_taptap/taptap.gd"
 [editor_plugins]
 
 enabled=PoolStringArray( "res://addons/godot3_taptap/plugin.cfg" )
+
+[gdnative]
+
+singletons=[ "res://addons/godot3_taptap/bin/libgodot3taptap.gdnlib" ]

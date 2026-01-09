@@ -415,8 +415,8 @@ if env['platform'] == 'windows':
 
 # tweak this if you want to use different folders, or more folders, to store your source code in.
 env.Append(CPPPATH=['src/', 'sdk/'])
-# sources = [Glob('src/*.cpp'), Glob('src/vfs/*.cpp'), 'src/sqlite/sqlite3.c']
-sources = [Glob('src/*.cpp')]
+# Build sources
+sources = Glob('src/*.cpp')
 if env['platform'] == "javascript":
     sources.append(cpp_bindings_path + 'bin/' + cpp_bindings_libname + '.a')
 
@@ -424,8 +424,58 @@ if env['platform'] == "javascript":
 #BUILD LIB#####
 ###############
 
+# Post-build: Copy SDK DLL to output directory
+def copy_sdk_dll(target, source, env):
+    import shutil
+    import os
+    sdk_dll = 'sdk/taptap_api.dll'
+    bin_dir = env['target_path']
+    if os.path.exists(sdk_dll):
+        try:
+            shutil.copy(sdk_dll, bin_dir)
+            print('✓ Copied taptap_api.dll to ' + bin_dir)
+        except Exception as e:
+            print('⚠ Warning: Failed to copy SDK DLL: ' + str(e))
+
+# Post-build: Generate compile_commands.json for clangd
+def generate_compile_commands(target, source, env):
+    import json
+    import os
+    
+    compile_commands = []
+    src_files = ['src/taptap.cpp', 'src/gdlibrary.cpp']
+    
+    for src_file in src_files:
+        if os.path.exists(src_file):
+            cpp_flags = ['-I.'] + ['-I' + path for path in [
+                'godot-cpp/godot-headers',
+                'godot-cpp/include',
+                'godot-cpp/include/core',
+                'godot-cpp/include/gen',
+                'src',
+                'sdk'
+            ]] + ['-std=c++17']
+            
+            if env['platform'] == 'windows':
+                cpp_flags += ['-D_WIN32', '-D_MSC_VER=1930']
+            
+            compile_commands.append({
+                'directory': os.getcwd(),
+                'command': 'clang++ ' + ' '.join(cpp_flags) + ' -c ' + src_file,
+                'file': os.path.abspath(src_file)
+            })
+    
+    output_file = 'compile_commands.json'
+    with open(output_file, 'w') as f:
+        json.dump(compile_commands, f, indent=2)
+    print('✓ Generated ' + output_file + ' for clangd')
+
 # determine to link as shared or static library
 if env['platform'] == "ios":
     library = env.StaticLibrary(target=env['target_path'] + env['target_name'], source=sources)
 else:
     library = env.SharedLibrary(target=env['target_path'] + env['target_name'], source=sources)
+
+# Add post-build actions
+AddPostAction(library, Action(copy_sdk_dll))
+AddPostAction(library, Action(generate_compile_commands))

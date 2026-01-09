@@ -1,5 +1,82 @@
-[gd_scene format=2]
+[gd_scene load_steps=2 format=2]
+
+[ext_resource path="res://TestTapTap.gd" type="Script" id=1]
 
 [node name="Main" type="Control"]
 anchor_right = 1.0
 anchor_bottom = 1.0
+script = ExtResource( 1 )
+
+[node name="VBoxContainer" type="VBoxContainer" parent="."]
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+margin_left = -150.0
+margin_top = -150.0
+margin_right = 150.0
+margin_bottom = 150.0
+
+[node name="Title" type="Label" parent="VBoxContainer"]
+margin_right = 300.0
+margin_bottom = 14.0
+text = "TapTap SDK Test"
+align = 1
+
+[node name="HSeparator" type="HSeparator" parent="VBoxContainer"]
+margin_top = 18.0
+margin_right = 300.0
+margin_bottom = 22.0
+
+[node name="StatusLabel" type="Label" parent="VBoxContainer"]
+margin_top = 26.0
+margin_right = 300.0
+margin_bottom = 40.0
+text = "Status: Not Initialized"
+autowrap = true
+
+[node name="HSeparator2" type="HSeparator" parent="VBoxContainer"]
+margin_top = 44.0
+margin_right = 300.0
+margin_bottom = 48.0
+
+[node name="InitButton" type="Button" parent="VBoxContainer"]
+margin_top = 52.0
+margin_right = 300.0
+margin_bottom = 72.0
+text = "Initialize SDK"
+
+[node name="LoginButton" type="Button" parent="VBoxContainer"]
+margin_top = 76.0
+margin_right = 300.0
+margin_bottom = 96.0
+disabled = true
+text = "Login"
+
+[node name="CheckLicenseButton" type="Button" parent="VBoxContainer"]
+margin_top = 100.0
+margin_right = 300.0
+margin_bottom = 120.0
+disabled = true
+text = "Check License"
+
+[node name="QueryDLCButton" type="Button" parent="VBoxContainer"]
+margin_top = 124.0
+margin_right = 300.0
+margin_bottom = 144.0
+disabled = true
+text = "Query DLC"
+
+[node name="LogOutput" type="TextEdit" parent="VBoxContainer"]
+margin_top = 148.0
+margin_right = 300.0
+margin_bottom = 298.0
+rect_min_size = Vector2( 300, 150 )
+text = "[Test Log Output]
+"
+readonly = true
+
+[connection signal="pressed" from="VBoxContainer/InitButton" to="." method="_on_init_pressed"]
+[connection signal="pressed" from="VBoxContainer/LoginButton" to="." method="_on_login_pressed"]
+[connection signal="pressed" from="VBoxContainer/CheckLicenseButton" to="." method="_on_check_license_pressed"]
+[connection signal="pressed" from="VBoxContainer/QueryDLCButton" to="." method="_on_query_dlc_pressed"]
