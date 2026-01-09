@@ -1,0 +1,8 @@
+/.vscode/settings.json
+.sconsign.dblite
+src/*.obj
+sdk/*.lib
+sdk/*.exp
+sdk/*.pdb
+sdk/*.ilk
+sdk/*.exe

@@ -1,0 +1,22 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=4
+
+[application]
+
+config/name="godot3_taptap_windows_demo"
+config/icon="res://icon.png"
+
+[autoload]
+
+TapTap="*res://addons/godot3_taptap/taptap.gd"
+
+[editor_plugins]
+
+enabled=PoolStringArray( "res://addons/godot3_taptap/plugin.cfg" )
