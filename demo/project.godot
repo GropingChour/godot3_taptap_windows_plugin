@@ -21,7 +21,3 @@ TapTap="*res://addons/godot3_taptap/taptap.gd"
 [editor_plugins]
 
 enabled=PoolStringArray( "res://addons/godot3_taptap/plugin.cfg" )
-
-[gdnative]
-
-singletons=[ "res://addons/godot3_taptap/bin/libgodot3taptap.gdnlib" ]

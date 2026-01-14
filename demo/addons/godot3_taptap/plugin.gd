@@ -27,7 +27,7 @@ func _open_config_window(user_data = null) -> void:
 		return
 	
 	# 创建配置窗口
-	var config_script = load("res://addons/godot3_taptap/taptap_config_window.gd")
+	var config_script = load("res://addons/godot3_taptap/editor/taptap_config_window.gd")
 	config_window = config_script.new()
 	if not config_window:
 		print("❌ 无法创建配置窗口")

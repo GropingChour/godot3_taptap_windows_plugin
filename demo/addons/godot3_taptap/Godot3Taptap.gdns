@@ -1,0 +1,7 @@
+[gd_resource type="NativeScript" load_steps=2 format=2]
+
+[ext_resource path="res://addons/godot3_taptap/bin/libgodot3taptap.gdnlib" type="GDNativeLibrary" id=1]
+
+[resource]
+class_name = "Godot3Taptap"
+library = ExtResource( 1 )

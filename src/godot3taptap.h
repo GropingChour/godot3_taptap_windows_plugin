@@ -7,15 +7,20 @@
 #include <String.hpp>
 #include <Array.hpp>
 #include <Variant.hpp>
+#include <Engine.hpp>
+#include <PoolArrays.hpp>
+#include <File.hpp>
+#include <JSON.hpp>
+#include <JSONParseResult.hpp>
 #include "../sdk/taptap_api.h"
 
 namespace godot {
 
-class TapTap : public Node {
-    GODOT_CLASS(TapTap, Node)
+class Godot3Taptap : public Object {
+    GODOT_CLASS(Godot3Taptap, Object)
 
 private:
-    static TapTap* _singleton;
+    static Godot3Taptap* _singleton;
     bool is_initialized;
 
     // Callback helpers
@@ -23,12 +28,16 @@ private:
     static void OnGamePlayableStatusChanged(TapEventID eventID, void* data);
     static void OnDLCPlayableStatusChanged(TapEventID eventID, void* data);
     static void OnCloudSaveCallback(TapEventID eventID, void* data);
+    
+    // Encryption/Decryption helpers
+    static String getDecryptKey();
+    static String decryptToken(const String& encryptedToken, const String& key);
 
 public:
     static void _register_methods();
 
-    TapTap();
-    ~TapTap();
+    Godot3Taptap();
+    ~Godot3Taptap();
 
     void _init();
 
@@ -86,7 +95,7 @@ public:
     // onCloudSaveCallback
     // ... and other cloud save signals
 
-    static TapTap* get_singleton();
+    static Godot3Taptap* get_singleton();
 };
 
 }

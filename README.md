@@ -119,8 +119,8 @@ func _on_login_failed(error_code, error_msg):
 ### Available Methods
 
 **SDK Initialization**
-- `initSdk(clientId, clientToken, enableLog, withIAP)`
-- `initSdkWithEncryptedToken(clientId, encryptedToken, enableLog, withIAP)`
+- `initSdk(clientId, clientToken, enableLog, withIAP)` - Initialize with plain token
+- `initSdkWithEncryptedToken(clientId, encryptedToken, enableLog, withIAP)` - Initialize with encrypted token (recommended)
 
 **Authentication**
 - `login(useProfile, useFriends)`
@@ -143,6 +143,34 @@ func _on_login_failed(error_code, error_msg):
 - `queryProduct(skuIds: Array)`
 - `purchaseProduct(skuId: String)`
 - `finishPurchase(purchaseToken: String)`
+
+## 🔐 Token Encryption (Recommended)
+
+For enhanced security, use encrypted Client Token instead of plain text.
+
+### Quick Setup
+
+**Step 1: Generate Key**
+```powershell
+# Run in project root
+.\generate_secure_key_windows.ps1
+```
+
+**Step 2: Encrypt Token**
+```
+File → Run (Ctrl+Shift+X) → Select editor/encrypt_token_tool.gd
+```
+
+**Step 3: Use Encrypted Token**
+```gdscript
+const CLIENT_ID = "your_client_id"
+const ENCRYPTED_TOKEN = "encrypted_token_from_tool"
+
+func _ready():
+    TapTap.initSdkWithEncryptedToken(CLIENT_ID, ENCRYPTED_TOKEN, true, false)
+```
+
+See [WINDOWS_ENCRYPTION_GUIDE.md](WINDOWS_ENCRYPTION_GUIDE.md) for detailed instructions.
 
 ### Signal Reference
 

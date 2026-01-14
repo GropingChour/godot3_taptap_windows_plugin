@@ -1,113 +1,61 @@
 extends Control
 
-var taptap = null
 var sdk_initialized = false
 
 func _ready():
-	# Get the TapTap singleton instance
-	taptap = TapTap
+	# The TapTap singleton is now available globally through AutoLoad
+	# No need to get it from Engine - just use TapTap directly
+	_log("[OK] TapTap GDScript wrapper loaded via AutoLoad")
 	
-	# Connect signals if TapTap is available
-	if taptap != null:
-		_connect_signals()
-		_log("[OK] TapTap singleton acquired")
-	else:
-		_log("[ERROR] Failed to get TapTap singleton")
-		_update_status("Error: Cannot get TapTap singleton")
+	# Connect signals
+	_connect_signals()
+	_log("[OK] Signals connected")
 
 func _connect_signals():
-	"""Connect to all TapTap signals"""
-	if not taptap:
-		return
-	
-	# SDK signals
-	if taptap.is_connected("sdk_initialized", self, "_on_sdk_initialized"):
-		taptap.disconnect("sdk_initialized", self, "_on_sdk_initialized")
-	taptap.connect("sdk_initialized", self, "_on_sdk_initialized")
+	# Connect to all TapTap signals
+	# TapTap is always available as an AutoLoad
 	
 	# Login signals
-	if taptap.is_connected("login_success", self, "_on_login_success"):
-		taptap.disconnect("login_success", self, "_on_login_success")
-	taptap.connect("login_success", self, "_on_login_success")
+	if TapTap.is_connected("onLoginSuccess", self, "_on_login_success"):
+		TapTap.disconnect("onLoginSuccess", self, "_on_login_success")
+	TapTap.connect("onLoginSuccess", self, "_on_login_success")
 	
-	if taptap.is_connected("login_failed", self, "_on_login_failed"):
-		taptap.disconnect("login_failed", self, "_on_login_failed")
-	taptap.connect("login_failed", self, "_on_login_failed")
+	if TapTap.is_connected("onLoginFail", self, "_on_login_failed"):
+		TapTap.disconnect("onLoginFail", self, "_on_login_failed")
+	TapTap.connect("onLoginFail", self, "_on_login_failed")
 	
 	# License signals
-	if taptap.is_connected("check_license_success", self, "_on_check_license_success"):
-		taptap.disconnect("check_license_success", self, "_on_check_license_success")
-	taptap.connect("check_license_success", self, "_on_check_license_success")
+	if TapTap.is_connected("onLicenseSuccess", self, "_on_check_license_success"):
+		TapTap.disconnect("onLicenseSuccess", self, "_on_check_license_success")
+	TapTap.connect("onLicenseSuccess", self, "_on_check_license_success")
 	
-	if taptap.is_connected("check_license_failed", self, "_on_check_license_failed"):
-		taptap.disconnect("check_license_failed", self, "_on_check_license_failed")
-	taptap.connect("check_license_failed", self, "_on_check_license_failed")
+	if TapTap.is_connected("onLicenseFailed", self, "_on_check_license_failed"):
+		TapTap.disconnect("onLicenseFailed", self, "_on_check_license_failed")
+	TapTap.connect("onLicenseFailed", self, "_on_check_license_failed")
 	
 	# DLC signals
-	if taptap.is_connected("query_dlc_success", self, "_on_query_dlc_success"):
-		taptap.disconnect("query_dlc_success", self, "_on_query_dlc_success")
-	taptap.connect("query_dlc_success", self, "_on_query_dlc_success")
+	if TapTap.is_connected("onDLCQueryResult", self, "_on_query_dlc_result"):
+		TapTap.disconnect("onDLCQueryResult", self, "_on_query_dlc_result")
+	TapTap.connect("onDLCQueryResult", self, "_on_query_dlc_result")
 	
-	if taptap.is_connected("query_dlc_failed", self, "_on_query_dlc_failed"):
-		taptap.disconnect("query_dlc_failed", self, "_on_query_dlc_failed")
-	taptap.connect("query_dlc_failed", self, "_on_query_dlc_failed")
+	if TapTap.is_connected("onDLCPurchaseResult", self, "_on_dlc_purchase_result"):
+		TapTap.disconnect("onDLCPurchaseResult", self, "_on_dlc_purchase_result")
+	TapTap.connect("onDLCPurchaseResult", self, "_on_dlc_purchase_result")
 
 # Button callbacks
 func _on_init_pressed():
-	if not taptap:
-		_log("[ERROR] TapTap not initialized")
-		return
 	
 	_log("[INFO] Initializing SDK...")
 	_update_status("Initializing...")
 	
-	# Initialize SDK with your AppID
-	# Change these to your actual TapTap App credentials
-	var app_id = "your_app_id_here"
-	var channel = "unknown"
+	# Initialize SDK with your TapTap App credentials
+	# Get these from TapTap Developer Center
+	var client_id = "your_client_id_here"
+	var client_token = "your_client_token_here"
 	
-	taptap.init_sdk(app_id, channel)
-
-func _on_login_pressed():
-	if not taptap:
-		return
-	
-	if not sdk_initialized:
-		_log("[ERROR] SDK not initialized, please initialize first")
-		return
-	
-	_log("[INFO] Starting login...")
-	_update_status("Logging in...")
-	taptap.login()
-
-func _on_check_license_pressed():
-	if not taptap:
-		return
-	
-	if not sdk_initialized:
-		_log("[ERROR] SDK not initialized, please initialize first")
-		return
-	
-	_log("[INFO] Checking license...")
-	_update_status("Checking license...")
-	taptap.check_license()
-
-func _on_query_dlc_pressed():
-	if not taptap:
-		return
-	
-	if not sdk_initialized:
-		_log("[ERROR] SDK not initialized, please initialize first")
-		return
-	
-	_log("[INFO] Querying DLC...")
-	_update_status("Querying DLC...")
-	taptap.query_dlc()
-
-# TapTap signal handlers
-func _on_sdk_initialized():
+	TapTap.initSdk(client_id, client_token, true, false)
 	sdk_initialized = true
-	_log("[OK] SDK initialized successfully")
+	_log("[OK] SDK initialized")
 	_update_status("SDK Initialized")
 	
 	# Enable buttons after SDK initialization
@@ -115,35 +63,85 @@ func _on_sdk_initialized():
 	get_node("VBoxContainer/CheckLicenseButton").disabled = false
 	get_node("VBoxContainer/QueryDLCButton").disabled = false
 
-func _on_login_success(user_id, user_name):
-	_log("[OK] Login successful: %s (%s)" % [user_name, user_id])
-	_update_status("Logged in: %s" % user_name)
+func _on_login_pressed():
+	
+	if not sdk_initialized:
+		_log("[ERROR] SDK not initialized, please initialize first")
+		return
+	
+	_log("[INFO] Starting login...")
+	_update_status("Logging in...")
+	TapTap.login(true, false)
 
-func _on_login_failed(error_code, error_msg):
-	_log("[ERROR] Login failed: [%d] %s" % [error_code, error_msg])
-	_update_status("Login failed: %s" % error_msg)
+func _on_check_license_pressed():
+	
+	if not sdk_initialized:
+		_log("[ERROR] SDK not initialized, please initialize first")
+		return
+	
+	_log("[INFO] Checking license...")
+	_update_status("Checking license...")
+	TapTap.checkLicense(false)
 
-func _on_check_license_success(is_valid):
-	if is_valid:
-		_log("[OK] License check: Valid")
-		_update_status("License: Valid")
-	else:
-		_log("[WARN] License check: Invalid")
-		_update_status("License: Invalid")
+func _on_query_dlc_pressed():
+	
+	if not sdk_initialized:
+		_log("[ERROR] SDK not initialized, please initialize first")
+		return
+	
+	_log("[INFO] Querying DLC...")
+	_update_status("Querying DLC...")
+	# Example DLC IDs - replace with your actual DLC IDs
+	TapTap.queryDLC(["dlc_id_1", "dlc_id_2"])
 
-func _on_check_license_failed(error_code, error_msg):
-	_log("[ERROR] License check failed: [%d] %s" % [error_code, error_msg])
-	_update_status("Check failed: %s" % error_msg)
+# TapTap signal handlers
+func _on_login_success():
+	_log("[OK] Login successful")
+	_update_status("Logged in")
+	
+	# Load user profile after successful login
+	var profile = TapTap.getUserProfile()
+	if not profile.has("error"):
+		var user_name = profile.get("name", "Unknown")
+		var open_id = profile.get("openId", "")
+		_log("  User: %s (ID: %s)" % [user_name, open_id])
 
-func _on_query_dlc_success(dlc_data):
-	_log("[OK] DLC query successful")
+func _on_login_failed(message):
+	_log("[ERROR] Login failed: %s" % message)
+	_update_status("Login failed")
+
+func _on_check_license_success():
+	_log("[OK] License check: Valid")
+	_update_status("License: Valid")
+
+func _on_check_license_failed():
+	_log("[ERROR] License check: Invalid")
+	_update_status("License: Invalid")
+
+func _on_query_dlc_result(query_result):
+	_log("[OK] DLC query completed")
 	_update_status("DLC list retrieved")
-	# dlc_data is a dictionary with DLC information
-	_log("  DLC data: %s" % str(dlc_data))
+	
+	if query_result.has("error"):
+		_log("  Error: %s" % query_result.error)
+		return
+	
+	if query_result.has("queryList"):
+		_log("  DLC Status:")
+		for dlc_id in query_result.queryList:
+			var status = "Purchased" if query_result.queryList[dlc_id] == 1 else "Not Purchased"
+			_log("    - %s: %s" % [dlc_id, status])
+	else:
+		_log("  Result: %s" % str(query_result))
 
-func _on_query_dlc_failed(error_code, error_msg):
-	_log("[ERROR] DLC query failed: [%d] %s" % [error_code, error_msg])
-	_update_status("DLC query failed: %s" % error_msg)
+func _on_dlc_purchase_result(sku_id, status):
+	_log("[INFO] DLC purchase result for %s: %s" % [sku_id, status])
+	if status == "DLC_PURCHASED":
+		_log("[OK] Purchase successful!")
+		_update_status("DLC Purchased")
+	else:
+		_log("[WARN] Purchase not completed: %s" % status)
+		_update_status("Purchase failed")
 
 # Utility functions
 func _update_status(text):
@@ -156,4 +154,6 @@ func _log(message):
 	log_node.text = current_text + message + "\n"
 	# Auto-scroll to bottom
 	log_node.cursor_set_line(log_node.get_line_count() - 1)
+
+
 

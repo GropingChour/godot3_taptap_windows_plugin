@@ -89,12 +89,18 @@ func showTip(text: String):
 
 func _ready():
 	var isMobile = OS.has_feature("mobile")
-	print("start taptap..., now isMobile: %s" % isMobile)
+	var isWindows = OS.get_name() == "Windows"
+	print("start taptap..., now isMobile: %s, isWindows: %s" % [isMobile, isWindows])
 	
-	if not isMobile: return
-	
-	if Engine.has_singleton(PLUGIN_NAME):
-		singleton = Engine.get_singleton(PLUGIN_NAME)
+	# Load the NativeScript class and create an instance
+	if isWindows:
+		_load_mobile_singleton()
+	elif isMobile:
+		_load_windows_singleton()
+	else:
+		printerr(PLUGIN_NAME, " unsupported platform")
+
+	if singleton:
 		# 登录相关信号
 		singleton.connect("onLoginSuccess", self, "_onLoginSuccess")
 		singleton.connect("onLoginFail", self, "_onLoginFail")
@@ -131,6 +137,16 @@ func _ready():
 		print(PLUGIN_NAME, " load fail")
 		
 	isReady = true
+
+func _load_mobile_singleton():
+	if Engine.has_singleton(PLUGIN_NAME):
+		singleton = Engine.get_singleton(PLUGIN_NAME)
+	
+func _load_windows_singleton():
+	var TapTapNative = load("res://addons/godot3_taptap/Godot3Taptap.gdns")
+	if TapTapNative:
+		singleton = TapTapNative.new()
+
 #endregion
 
 #region SDK初始化
