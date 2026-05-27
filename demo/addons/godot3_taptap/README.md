@@ -13,6 +13,7 @@
 
 ### 文档
 - **`CLOUDSAVE_USAGE.md`** - 云存档功能详细使用指南
+- **`PLATFORM_DIFFERENCES.md`** - Windows PC 与移动端平台差异说明（重要）
 
 ### 示例文件
 - **`example_usage.gd`** - 使用示例代码
@@ -24,7 +25,9 @@
 - 🎮 **DLC 管理** - DLC 商品查询和购买
 - 💰 **内购系统** - 完整的 IAP 支付流程
 - 📜 **合规认证** - 防沉迷系统集成
-- ☁️ **云存档** - 跨设备存档同步（新增）
+- ☁️ **云存档** - 跨设备存档同步
+
+> ⚠️ **重要提示**: Windows PC 平台和移动端平台在 SDK 使用上存在重要差异，请务必阅读 [PLATFORM_DIFFERENCES.md](PLATFORM_DIFFERENCES.md) 了解详情。
 
 ## 🔧 工具使用方法
 

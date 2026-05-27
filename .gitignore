@@ -9,7 +9,3 @@ compile_commands.json
 demo/addons/godot3_taptap/bin/taptap_decrypt_key.txt
 demo/addons/godot3_taptap/bin/taptap_decrypt_key.txt.sample
 demo/addons/godot3_taptap/bin/taptap_key_config.json
-
-# Test files with real tokens (optional - be careful)
-demo/addons/godot3_taptap/editor/encrypt_token_tool.gd
-demo/TestEncryption.gd

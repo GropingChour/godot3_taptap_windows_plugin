@@ -186,9 +186,9 @@ if env['platform'] == 'ios' and env['ios_arch'] == 'x86_64':
 # all the required tools
 if host_platform == 'windows':
     if env['bits'] == '64':
-        env = Environment(TARGET_ARCH='amd64')
+        env = Environment(TARGET_ARCH='amd64', ENV=os.environ)
     elif env['bits'] == '32':
-        env = Environment(TARGET_ARCH='x86')
+        env = Environment(TARGET_ARCH='x86', ENV=os.environ)
 
     opts.Update(env)
 
@@ -416,7 +416,7 @@ if env['platform'] == 'windows':
 # tweak this if you want to use different folders, or more folders, to store your source code in.
 env.Append(CPPPATH=['src/', 'sdk/'])
 # Build sources
-sources = Glob('src/*.cpp')
+sources = Glob('src/*.cpp') + Glob('src/*.c')
 if env['platform'] == "javascript":
     sources.append(cpp_bindings_path + 'bin/' + cpp_bindings_libname + '.a')
 

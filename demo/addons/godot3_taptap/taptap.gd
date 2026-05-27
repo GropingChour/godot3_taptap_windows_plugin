@@ -58,6 +58,15 @@ enum ComplianceMessage {
 	REAL_NAME_STOP = 9002, ## 实名过程中点击了关闭实名窗，游戏可重新开始防沉迷认证
 }
 
+# only in windows
+enum InitResult {
+	OK = 0, # 初始化成功
+    FailedGeneric = 1, # 其他错误
+    NoPlatform = 2, # 未找到 TapTap 平台
+    NotLaunchedByPlatform = 3, # 未通过 TapTap 启动
+    PlatformVersionMismatch = 4 # 平台版本不匹配，请引导用户升级 TapTap 与游戏至最新版本，再重新运行游戏
+}
+
 #endregion
 
 #region 类成员变量
@@ -75,7 +84,12 @@ var openId: int = -1
 var isReady: bool = false
 
 var lastErrorMessage: String = ""
-#endregion
+
+var isMobile = OS.has_feature("mobile")
+var isWindows = OS.get_name() == "Windows"
+
+# 保存 client_id 用于 API 请求
+var _client_id: String = ""
 #endregion
 
 #region 基础工具方法
@@ -88,19 +102,22 @@ func showTip(text: String):
 	singleton.showTip(text)
 
 func _ready():
-	var isMobile = OS.has_feature("mobile")
-	var isWindows = OS.get_name() == "Windows"
+	pause_mode = Node.PAUSE_MODE_PROCESS
+	
 	print("start taptap..., now isMobile: %s, isWindows: %s" % [isMobile, isWindows])
 	
 	# Load the NativeScript class and create an instance
 	if isWindows:
-		_load_mobile_singleton()
-	elif isMobile:
 		_load_windows_singleton()
+	elif isMobile:
+		_load_mobile_singleton()
 	else:
 		printerr(PLUGIN_NAME, " unsupported platform")
 
 	if singleton:
+		# 连接初始化信号
+		singleton.connect("onInitSuccess", self, "_onInitSuccess")
+		singleton.connect("onInitFailed", self, "_onInitFailed")
 		# 登录相关信号
 		singleton.connect("onLoginSuccess", self, "_onLoginSuccess")
 		singleton.connect("onLoginFail", self, "_onLoginFail")
@@ -132,11 +149,32 @@ func _ready():
 		singleton.connect("onDeleteArchiveFailed", self, "_onDeleteArchiveFailed")
 		singleton.connect("onGetArchiveCoverSuccess", self, "_onGetArchiveCoverSuccess")
 		singleton.connect("onGetArchiveCoverFailed", self, "_onGetArchiveCoverFailed")
+		# 用户资料信号
+		singleton.connect("onGetUserProfileSuccess", self, "_onGetUserProfileSuccess")
+		singleton.connect("onGetUserProfileFailed", self, "_onGetUserProfileFailed")
+		
+		# 设置父节点，让 C++ 层可以创建 HTTPRequest 等节点
+		if isWindows:
+			singleton.setParentNode(self)
+		
 		print(PLUGIN_NAME, " ready")
 	else:
-		print(PLUGIN_NAME, " load fail")
+		printerr(PLUGIN_NAME, " load fail")
+		if not OS.has_feature("editor"):
+			get_tree().quit(-1)
 		
 	isReady = true
+
+func _process(delta):
+	# 每帧调用 SDK 的回调处理函数（仅 Windows 平台需要）
+	if isWindows and singleton:
+		singleton.onUpdate()
+
+func _exit_tree():
+	# 在节点退出场景树时清理 SDK 资源
+	if singleton:
+		singleton.shutdown()
+		print(PLUGIN_NAME, " shutdown completed")
 
 func _load_mobile_singleton():
 	if Engine.has_singleton(PLUGIN_NAME):
@@ -146,11 +184,57 @@ func _load_windows_singleton():
 	var TapTapNative = load("res://addons/godot3_taptap/Godot3Taptap.gdns")
 	if TapTapNative:
 		singleton = TapTapNative.new()
+	else:
+		printerr("no taptap native found")
 
 #endregion
 
 #region SDK初始化
-func initSdk(clientId: String, clientToken: String, enableLog: bool = false, withIAP: bool = false) -> void:
+# ⚠️ 平台差异说明：Windows vs 移动端
+# 
+# Windows 平台（PC C++ SDK）：
+# - initSdk 是异步操作，需要通过信号 onInitSuccess/onInitFailed 获取初始化结果
+# - 必须在 onInitSuccess 后才能调用其他 SDK 功能（如 login、checkLicense 等）
+# - 需要在游戏主循环中调用 TapSDK_RunCallbacks() 处理异步回调
+# - 需要检查 TapSDK_RestartAppIfNecessary()，如果返回 true 则需要重启游戏
+# 
+# 移动端（Android/iOS）：
+# - initSdk 是同步操作，调用后立即完成初始化
+# - 调用完成后可以立即使用其他 SDK 功能
+# - 不需要额外的回调处理
+# 
+# 为了兼容两个平台，本脚本在移动端会模拟发送 onInitSuccess 信号，
+# 因此开发者可以统一使用信号方式处理初始化完成事件。
+
+signal onInitSuccess()
+signal onInitFailed(error_code, error_message)
+signal onInitCompleted(error_code)
+
+func _onInitSuccess():
+	yield(get_tree(), "idle_frame")
+	emit_signal("onInitSuccess")
+	emit_signal("onInitCompleted", OK)
+
+func _onInitFailed(error_code: int, error_message: String):
+	yield(get_tree(), "idle_frame")
+	lastErrorMessage = error_message
+	emit_signal("onInitFailed", error_code, error_message)
+	emit_signal("onInitCompleted", error_code)
+
+func wrapInitErrorMessage(error_code: int, error_message: String) -> String:
+	# 根据文档标准封装错误信息，用于界面显示
+	match error_code:
+		InitResult.NoPlatform:
+			return "未找到 TapTap 平台，请下载并安装 TapTap 启动器。\n下载地址：https://www.taptap.cn/mobile"
+		InitResult.NotLaunchedByPlatform:
+			return "游戏未通过 TapTap 启动器启动，请从启动器重新打开游戏。\n%s" % error_message
+		InitResult.PlatformVersionMismatch:
+			return "平台版本不匹配，请升级 TapTap 启动器或游戏到最新版本。\n%s" % error_message
+		_:
+			return "初始化失败，请关闭游戏，并从 TapTap 重新打开。\n%s" % error_message
+
+# 注意windows版本中TapInit不用client token而是client public key， 为了统一接口这里都叫client token， 但是传入的是不同的值
+func initSdk(clientId: String, clientToken: String, enableLog: bool = false, withIAP: bool = false) -> bool:
 	# 初始化 TapTap SDK
 	#
 	# Args:
@@ -158,11 +242,37 @@ func initSdk(clientId: String, clientToken: String, enableLog: bool = false, wit
 	#   clientToken: 游戏 Client Token，从开发者中心获取
 	#   enableLog: 是否启用日志，默认为 false
 	#   withIAP: 是否启用内购功能，默认为 false
-	if not singleton: return
-	singleton.initSdk(clientId, clientToken, enableLog, withIAP)
+	#
+	# 平台差异：
+	#   Windows: 异步初始化，通过 onInitSuccess/onInitFailed 信号获取结果
+	#   移动端: 同步初始化，调用后立即完成（脚本层会模拟发送 onInitSuccess 信号）
+	#
+	# Signals:
+	#   onInitSuccess: 初始化成功（所有平台统一）
+	#   onInitFailed: 初始化失败（仅 Windows 平台）
+	if not singleton:
+		return false
+	
+	# 保存 client_id 用于后续 API 调用
+	_client_id = clientId
+	
+	if isWindows: # 暂时只有windows平台需要返回成功与否
+		var succ = singleton.initSdk(clientId, clientToken, enableLog, withIAP)
+		if not succ:
+			return false
+	else:
+		singleton.initSdk(clientId, clientToken, enableLog, withIAP)
+	
+	# 移动端同步初始化，立即发送成功信号
+	# Windows 端会通过 C++ 层发送信号，不需要这里处理
+	if isMobile:
+		# 移动端是同步的，直接触发成功信号
+		call_deferred("_onInitSuccess")
+
+	return true
 
 # 使用加密token初始化SDK（推荐）
-func initSdkWithEncryptedToken(clientId: String, encryptedToken: String, enableLog: bool = false, withIAP: bool = false) -> void:
+func initSdkWithEncryptedToken(clientId: String, encryptedToken: String, enableLog: bool = false, withIAP: bool = false) -> bool:
 	# 使用加密的token初始化SDK，提高安全性
 	# 使用简单加密工具生成的加密token
 	#
@@ -170,8 +280,34 @@ func initSdkWithEncryptedToken(clientId: String, encryptedToken: String, enableL
 	#   encryptedToken: 通过简单加密工具生成的加密token
 	#   clientId: 游戏 Client ID，从开发者中心获取  
 	#   enableLog: 是否启用日志，默认为 false
-	if not singleton: return
-	singleton.initSdkWithEncryptedToken(clientId, encryptedToken, enableLog, withIAP)
+	#
+	# 平台差异：
+	#   Windows: 异步初始化，通过 onInitSuccess/onInitFailed 信号获取结果
+	#   移动端: 同步初始化，调用后立即完成（脚本层会模拟发送 onInitSuccess 信号）
+	#
+	# Signals:
+	#   onInitSuccess: 初始化成功（所有平台统一）
+	#   onInitFailed: 初始化失败（仅 Windows 平台）
+	if not singleton:
+		return false
+	
+	# 保存 client_id 用于后续 API 调用
+	_client_id = clientId
+
+	if isWindows: # 暂时只有windows平台需要返回成功与否
+		var succ = singleton.initSdkWithEncryptedToken(clientId, encryptedToken, enableLog, withIAP)
+		if not succ:
+			return false
+	else:	
+		singleton.initSdkWithEncryptedToken(clientId, encryptedToken, enableLog, withIAP)
+	
+	# 移动端同步初始化，立即发送成功信号
+	# Windows 端会通过 C++ 层发送信号，不需要这里处理
+	if isMobile:
+		# 移动端是同步的，直接触发成功信号
+		call_deferred("_onInitSuccess")
+
+	return true
 #endregion
 
 #region 登录功能
@@ -184,12 +320,24 @@ func login(useProfile: bool = false, useFriends: bool = false):
 	#               - false: 仅获得 openId 和 unionId (basic_info，支持无感登录)
 	#   useFriends: 是否请求好友权限 (user_friends)
 	#
+	# 平台差异说明：
+	#   Windows (PC C++ SDK):
+	#   - 登录流程为静默异步操作，不会弹出 UI 窗口
+	#   - 使用回调方式处理登录结果 (OnAuthorizeFinished)
+	#   - 需要在游戏主循环中调用 TapSDK_RunCallbacks() 处理回调
+	#   - 建议在发起登录前显示加载（Loading）弹窗
+	#
+	#   移动端 (Android/iOS):
+	#   - 会弹出 TapTap 应用或网页进行授权
+	#   - 用户可以看到授权界面并手动确认
+	#   - basic_info 权限支持无感登录（无需用户确认）
+	#
 	# Triggers:
 	#   onLoginSuccess: 登录成功
 	#   onLoginFail: 登录失败，参数为错误信息
 	#   onLoginCancel: 用户取消登录
 	if not singleton:
-		yield(get_tree(), "idle_frame")
+		yield (get_tree(), "idle_frame")
 		_onLoginSuccess()
 		return
 	singleton.login(useProfile, useFriends)
@@ -201,11 +349,9 @@ func _onLoginSuccess():
 	emit_signal("onLoginSuccess")
 	emit_signal("onLoginCompleted", OK)
 
-var login_fail_message: String
-
 signal onLoginFail(message)
 func _onLoginFail(message: String):
-	login_fail_message = message
+	lastErrorMessage = message
 	emit_signal("onLoginFail", message)
 	emit_signal("onLoginCompleted", ERR_BUG)
 
@@ -214,8 +360,23 @@ func _onLoginCancel():
 	emit_signal("onLoginCancel")
 	emit_signal("onLoginCompleted", ERR_UNAUTHORIZED)
 
+signal onGetUserProfileSuccess(profile_data)
+signal onGetUserProfileFailed(error_message)
+signal onGetUserProfileCompleted(result)
+
+func _onGetUserProfileSuccess(profile_data: Dictionary):
+	yield(get_tree(), "idle_frame")
+	emit_signal("onGetUserProfileSuccess", profile_data)
+	emit_signal("onGetUserProfileCompleted", profile_data)
+
+func _onGetUserProfileFailed(error_message: String):
+	yield(get_tree(), "idle_frame")
+	emit_signal("onGetUserProfileFailed", error_message)
+	emit_signal("onGetUserProfileCompleted", {"error": error_message})
+
 signal onComplianceResult(code, info)
 func _onComplianceResult(code: int, info: String):
+	yield(get_tree(), "idle_frame")
 	emit_signal("onComplianceResult", code, info)
 #endregion
 
@@ -240,6 +401,8 @@ func _onDLCQueryResult(jsonString: String):
 
 signal onDLCPurchaseResult(sku_id, status)
 func _onDLCPurchaseResult(skuId: String, status: int):
+	yield(get_tree(), "idle_frame")
+	print("_onDLCPurchaseResult")
 	# DLC购买结果
 	emit_signal("onDLCPurchaseResult", skuId, status)
 #endregion
@@ -263,22 +426,44 @@ func loadUserInfo(loadAvatar: bool) -> GDScriptFunctionState:
 	if not needLoadName and not needLoadAvatar:
 		yield (get_tree(), "idle_frame")
 		return
-	var profile = getUserProfile()
-	if profile.has("error"):
-		printerr(profile.error)
-		yield (get_tree(), "idle_frame")
-		return
-	else:
-		if needLoadName:
-			userName = profile.name
-			openId = profile.openId.hash()
+	
+	# Windows 平台：异步获取用户资料
+	if isWindows and singleton:
+		singleton.fetchUserProfile()
+		var profile = yield(self, "onGetUserProfileCompleted")
+		if profile.has("error"):
+			printerr(profile.error)
 			yield (get_tree(), "idle_frame")
-		if needLoadAvatar:
-			yield (httpDownloadAvatar(profile.avatar), "completed")
-		return
+			return
+		else:
+			if needLoadName:
+				userName = profile.name
+				openId = profile.openId.hash()
+				yield (get_tree(), "idle_frame")
+			if needLoadAvatar:
+				yield (httpDownloadAvatar(profile.avatar), "completed")
+			return
+	else:
+		# 非 Windows 平台：直接同步获取
+		var profile = getUserProfile()
+		if profile.has("error"):
+			printerr(profile.error)
+			yield (get_tree(), "idle_frame")
+			return
+		else:
+			if needLoadName:
+				userName = profile.name
+				openId = profile.openId.hash()
+				yield (get_tree(), "idle_frame")
+			if needLoadAvatar:
+				yield (httpDownloadAvatar(profile.avatar), "completed")
+			return
 
 func getUserProfile() -> Dictionary:
 	# 获取当前登录用户的资料信息
+	#
+	# 这是同步方法，返回缓存的用户资料
+	# 应在 loadUserInfo() 之后调用，以确保缓存已加载
 	#
 	# Returns:
 	#   Dictionary: 包含用户信息的字典：
@@ -289,15 +474,25 @@ func getUserProfile() -> Dictionary:
 	#     - openId: 用户唯一标识
 	#     - unionId: 用户联合标识
 	#     如果用户未登录或发生错误则返回包含 error 字段的字典
-	if not singleton: 
+	if not singleton:
 		if OS.has_feature("editor"):
 			return {"name": "test_taptap_name", "openId": "0"}
 		else:
 			return {"error": "android plugin load failed"}
+	
+	# Windows 平台: 同步返回缓存
+	if isWindows:
+		return singleton.getUserProfile()
+	
+	# Android/iOS 平台
 	var profileText = singleton.getUserProfile()
 	var json = JSON.parse(profileText)
 	if json.error:
-		return {"error": json.error_string, "raw": profileText}
+		# 即使失败也尝试返回 open_id（与移动端插件保持一致）
+		var error_data = {"error": json.error_string, "raw": profileText}
+		if openId != -1:
+			error_data["openId"] = str(openId)
+		return error_data
 	else:
 		return json.result
 	
@@ -546,7 +741,7 @@ func initAndVerifyLicense(clientId: String, clientToken: String, enableLog: bool
 	#   withIAP: 是否启用内购功能
 	initSdk(clientId, clientToken, enableLog, withIAP)
 	# 等待一帧确保SDK初始化完成
-	yield(get_tree(), "idle_frame")
+	yield (get_tree(), "idle_frame")
 	checkLicense(false)
 
 func initWithEncryptedTokenAndVerifyLicense(clientId: String, encryptedToken: String, enableLog: bool = false, withIAP: bool = false):
@@ -559,7 +754,7 @@ func initWithEncryptedTokenAndVerifyLicense(clientId: String, encryptedToken: St
 	#   withIAP: 是否启用内购功能
 	initSdkWithEncryptedToken(clientId, encryptedToken, enableLog, withIAP)
 	# 等待一帧确保SDK初始化完成
-	yield(get_tree(), "idle_frame")
+	yield (get_tree(), "idle_frame")
 	checkLicense(false)
 
 func queryAndDisplayDLCStatus(dlcIds: Array):
@@ -701,21 +896,21 @@ func _temp_on_product_details(response_data: Dictionary, product_id: String, ord
 
 #region 云存档枚举定义
 enum CloudSaveResultCode {
-	NEED_LOGIN = 300001,  # 需要登录
-	INIT_FAILED = 300002  # 初始化失败，需要重新初始化
+	NEED_LOGIN = 300001, # 需要登录
+	INIT_FAILED = 300002 # 初始化失败，需要重新初始化
 }
 
 enum CloudSaveErrorCode {
-	INVALID_FILE_SIZE = 400000,  # 非法的存档文件/封面大小
-	UPLOAD_LIMIT = 400001,  # 存档上传频率超限
-	ARCHIVE_NOT_FOUND = 400002,  # 指定的存档不存在
-	ARCHIVE_COUNT_LIMIT = 400003,  # 单个应用下存档数量超限
-	APP_STORAGE_LIMIT = 400004,  # 单个应用下使用存储空间超限
-	TOTAL_STORAGE_LIMIT = 400005,  # 总使用存储空间超限
-	INVALID_TOKEN = 400006,  # 非法的操作令牌，通常是由于网络卡顿
-	CONCURRENT_CALL = 400007,  # 不允许并发调用
-	OSS_PROVIDER_NOT_FOUND = 400008,  # 找不到可用的 OSS 供应商
-	INVALID_ARCHIVE_NAME = 400009  # 存档名称不合法
+	INVALID_FILE_SIZE = 400000, # 非法的存档文件/封面大小
+	UPLOAD_LIMIT = 400001, # 存档上传频率超限
+	ARCHIVE_NOT_FOUND = 400002, # 指定的存档不存在
+	ARCHIVE_COUNT_LIMIT = 400003, # 单个应用下存档数量超限
+	APP_STORAGE_LIMIT = 400004, # 单个应用下使用存储空间超限
+	TOTAL_STORAGE_LIMIT = 400005, # 总使用存储空间超限
+	INVALID_TOKEN = 400006, # 非法的操作令牌，通常是由于网络卡顿
+	CONCURRENT_CALL = 400007, # 不允许并发调用
+	OSS_PROVIDER_NOT_FOUND = 400008, # 找不到可用的 OSS 供应商
+	INVALID_ARCHIVE_NAME = 400009 # 存档名称不合法
 }
 #endregion
 
@@ -1012,7 +1207,7 @@ func downloadArchiveData(archiveUuid: String, archiveFileId: String, localArchiv
 	var globalizedPath = ProjectSettings.globalize_path(localArchivePath)
 	singleton.downloadArchiveData(archiveUuid, archiveFileId, globalizedPath)
 
-func updateArchive(archiveUuid: String, metadata: Dictionary, archiveFilePath: String, 
+func updateArchive(archiveUuid: String, metadata: Dictionary, archiveFilePath: String,
 				   archiveCoverPath: String = "") -> void:
 	# 更新指定的存档文件
 	#
@@ -1075,4 +1270,3 @@ func getArchiveCover(archiveUuid: String, archiveFileId: String) -> void:
 	if not singleton: return
 	singleton.getArchiveCover(archiveUuid, archiveFileId)
 #endregion
-

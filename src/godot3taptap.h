@@ -12,7 +12,12 @@
 #include <File.hpp>
 #include <JSON.hpp>
 #include <JSONParseResult.hpp>
+#include <Marshalls.hpp>
+#include <HTTPRequest.hpp>
+#include <HTTPClient.hpp>
+#include <Crypto.hpp>
 #include "../sdk/taptap_api.h"
+#include "../sdk/taptap_cloudsave.h"
 
 namespace godot {
 
@@ -22,6 +27,23 @@ class Godot3Taptap : public Object {
 private:
     static Godot3Taptap* _singleton;
     bool is_initialized;
+    
+    // MAC Token storage for API requests
+    String mac_token_kid;
+    String mac_token_mac_key;
+    String mac_token_mac_algorithm;
+    String mac_token_type;
+    String client_id;
+    
+    // Parent node for creating HTTPRequest
+    Node* parent_node;
+    HTTPRequest* http_request_profile;
+    
+    // Cached user profile data
+    Dictionary cached_user_profile;
+    
+    // HTTP response handler
+    void _on_profile_request_completed(int result, int response_code, PoolStringArray headers, PoolByteArray body);
 
     // Callback helpers
     static void OnAuthorizeFinished(TapEventID eventID, void* data);
@@ -29,9 +51,34 @@ private:
     static void OnDLCPlayableStatusChanged(TapEventID eventID, void* data);
     static void OnCloudSaveCallback(TapEventID eventID, void* data);
     
+    // CloudSave callback helpers
+    static void OnCloudSaveCreate(TapEventID eventID, void* data);
+    static void OnCloudSaveUpdate(TapEventID eventID, void* data);
+    static void OnCloudSaveList(TapEventID eventID, void* data);
+    static void OnCloudSaveDelete(TapEventID eventID, void* data);
+    static void OnCloudSaveGetData(TapEventID eventID, void* data);
+    static void OnCloudSaveGetCover(TapEventID eventID, void* data);
+    
+    // CloudSave helper methods
+    static Dictionary createArchiveDataDict(const TapCloudSaveInfo* info);
+    static int64_t next_request_id;
+    static Dictionary& getDownloadPathsMap();  // 懒初始化的 Dictionary，避免静态初始化问题
+    
     // Encryption/Decryption helpers
     static String getDecryptKey();
     static String decryptToken(const String& encryptedToken, const String& key);
+    
+    // Debug print helper - only prints in debug builds
+    static void printDebug(const String& message);
+    
+    // MAC Token helpers
+    String generateMacSignature(const String& method, const String& uri, const String& host, int port, const String& nonce, int64_t timestamp);
+    
+    // ZIP压缩/解压 helpers
+    static bool zipDirectory(const String& sourceDirPath, const String& zipFilePath);
+    static bool zipDirectoryRecursive(void* zipArchive, const String& basePath, const String& currentPath);
+    static bool unzipFromBytes(const PoolByteArray& zipData, const String& destDirPath);
+    static bool deleteRecursive(const String& path);
 
 public:
     static void _register_methods();
@@ -42,13 +89,15 @@ public:
     void _init();
 
     // 基础API
-    void initSdk(String clientId, String clientToken, bool enableLog = false, bool withIAP = false);
-    void initSdkWithEncryptedToken(String clientId, String encryptedToken, bool enableLog = false, bool withIAP = false);
+    void setParentNode(Node* node);
+    bool initSdk(String clientId, String clientToken, bool enableLog = false, bool withIAP = false);
+    bool initSdkWithEncryptedToken(String clientId, String encryptedToken, bool enableLog = false, bool withIAP = false);
     
     // 登录相关
     void login(bool useProfile = false, bool useFriends = false);
     bool isLogin();
-    String getUserProfile();
+    void fetchUserProfile();  // 异步获取用户资料
+    Dictionary getUserProfile();  // 同步返回缓存的用户资料
     void logout();
     void logoutThenRestart();
     
@@ -69,6 +118,10 @@ public:
     // 工具方法
     void showTip(String text);
     void restartApp();
+    
+    // SDK 生命周期管理
+    void onUpdate();  // 每帧调用以处理 SDK 回调
+    void shutdown();  // 关闭 SDK 并清理资源
     
     // 云存档
     void createArchive(Dictionary metadata, String archiveFilePath, String archiveCoverPath = "");

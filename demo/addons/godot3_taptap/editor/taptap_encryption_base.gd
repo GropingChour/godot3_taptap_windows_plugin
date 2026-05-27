@@ -165,9 +165,9 @@ func validate_key(key: String) -> bool:
 		return false
 	return true
 
-func print_separator(char: String = "=", count: int = 60):
+func print_separator(_char: String = "=", count: int = 60):
 	"""打印分隔线"""
-	print(char.repeat(count))
+	print(_char.repeat(count))
 
 # ==================== EditorScript 入口（子类实现）====================
 
