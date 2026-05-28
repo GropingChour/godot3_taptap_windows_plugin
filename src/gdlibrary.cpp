@@ -1,4 +1,5 @@
 #include "godot3taptap.h"
+#include "ZipArchiver.h"
 
 using namespace godot;
 
@@ -15,4 +16,7 @@ extern "C" void GDN_EXPORT godot_nativescript_init(void *handle) {
 
 	// Register the Godot3Taptap class
 	godot::register_class<godot::Godot3Taptap>();
+	
+	// Register the ZipArchiver class
+	godot::register_class<godot::ZipArchiver>();
 }

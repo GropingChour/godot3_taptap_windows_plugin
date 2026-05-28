@@ -1,0 +1,110 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build GDNative Plugin",
+            "type": "shell",
+            "command": "scons",
+            "args": [
+                "platform=windows",
+                "target=debug",
+                "bits=64"
+            ],
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Copy DLL and PDB to Project",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-Command",
+                "Copy-Item",
+                "-Path",
+                "'${workspaceFolder}/demo/addons/godot3_taptap/bin/libgodot3taptap.dll'",
+                "-Destination",
+                "'G:/Workspace/Godot/bpb_steam/bpb_mirror/addons/godot3_taptap/bin/'",
+                "-Force;",
+                "Copy-Item",
+                "-Path",
+                "'${workspaceFolder}/demo/addons/godot3_taptap/bin/libgodot3taptap.pdb'",
+                "-Destination",
+                "'G:/Workspace/Godot/bpb_steam/bpb_mirror/addons/godot3_taptap/bin/'",
+                "-Force",
+                "-ErrorAction",
+                "SilentlyContinue;",
+                "Write-Host",
+                "'✓ Copied DLL and PDB to target project'"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Copy DLL and PDB to demo-zip",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-Command",
+                "Copy-Item",
+                "-Path",
+                "'${workspaceFolder}/demo/addons/godot3_taptap/bin/libgodot3taptap.dll'",
+                "-Destination",
+                "'${workspaceFolder}/demo-zip/addons/godot3_taptap/bin/'",
+                "-Force;",
+                "Copy-Item",
+                "-Path",
+                "'${workspaceFolder}/demo/addons/godot3_taptap/bin/libgodot3taptap.pdb'",
+                "-Destination",
+                "'${workspaceFolder}/demo-zip/addons/godot3_taptap/bin/'",
+                "-Force",
+                "-ErrorAction",
+                "SilentlyContinue;",
+                "Copy-Item",
+                "-Path",
+                "'${workspaceFolder}/demo/addons/godot3_taptap/bin/taptap_api.dll'",
+                "-Destination",
+                "'${workspaceFolder}/demo-zip/addons/godot3_taptap/bin/'",
+                "-Force",
+                "-ErrorAction",
+                "SilentlyContinue;",
+                "Write-Host",
+                "'✓ Copied DLL and PDB to demo-zip'"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build and Deploy",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "Build GDNative Plugin",
+                "Copy DLL and PDB to Project"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build and Deploy to demo-zip",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "Build GDNative Plugin",
+                "Copy DLL and PDB to demo-zip"
+            ],
+            "group": "build",
+            "problemMatcher": []
+        }
+    ]
+}

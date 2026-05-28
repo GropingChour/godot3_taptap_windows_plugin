@@ -12,71 +12,119 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-margin_left = -150.0
-margin_top = -150.0
-margin_right = 150.0
-margin_bottom = 150.0
+margin_left = -200.0
+margin_top = -350.0
+margin_right = 200.0
+margin_bottom = 350.0
 
 [node name="Title" type="Label" parent="VBoxContainer"]
-margin_right = 300.0
-margin_bottom = 14.0
+margin_right = 400.0
+margin_bottom = 20.0
 text = "TapTap SDK Test"
 align = 1
 
 [node name="HSeparator" type="HSeparator" parent="VBoxContainer"]
-margin_top = 18.0
-margin_right = 300.0
-margin_bottom = 22.0
+margin_top = 24.0
+margin_right = 400.0
+margin_bottom = 28.0
 
 [node name="StatusLabel" type="Label" parent="VBoxContainer"]
-margin_top = 26.0
-margin_right = 300.0
-margin_bottom = 40.0
+margin_top = 32.0
+margin_right = 400.0
+margin_bottom = 46.0
 text = "Status: Not Initialized"
 autowrap = true
 
 [node name="HSeparator2" type="HSeparator" parent="VBoxContainer"]
-margin_top = 44.0
-margin_right = 300.0
-margin_bottom = 48.0
+margin_top = 50.0
+margin_right = 400.0
+margin_bottom = 54.0
 
 [node name="InitButton" type="Button" parent="VBoxContainer"]
-margin_top = 52.0
-margin_right = 300.0
-margin_bottom = 72.0
-text = "Initialize SDK"
+margin_top = 58.0
+margin_right = 400.0
+margin_bottom = 78.0
+text = "1. Initialize SDK"
 
 [node name="LoginButton" type="Button" parent="VBoxContainer"]
-margin_top = 76.0
-margin_right = 300.0
-margin_bottom = 96.0
-disabled = true
-text = "Login"
+margin_top = 82.0
+margin_right = 400.0
+margin_bottom = 102.0
+text = "2. Login"
 
-[node name="CheckLicenseButton" type="Button" parent="VBoxContainer"]
-margin_top = 100.0
-margin_right = 300.0
-margin_bottom = 120.0
-disabled = true
-text = "Check License"
+[node name="LogoutButton" type="Button" parent="VBoxContainer"]
+margin_top = 106.0
+margin_right = 400.0
+margin_bottom = 126.0
+text = "3. Logout"
 
-[node name="QueryDLCButton" type="Button" parent="VBoxContainer"]
-margin_top = 124.0
-margin_right = 300.0
-margin_bottom = 144.0
-disabled = true
-text = "Query DLC"
+[node name="LicenseButton" type="Button" parent="VBoxContainer"]
+margin_top = 130.0
+margin_right = 400.0
+margin_bottom = 150.0
+text = "4. Check License"
 
-[node name="LogOutput" type="TextEdit" parent="VBoxContainer"]
-margin_top = 148.0
-margin_right = 300.0
-margin_bottom = 298.0
-rect_min_size = Vector2( 300, 150 )
-text = "[Test Log Output]
-"
-readonly = true
+[node name="DLCButton" type="Button" parent="VBoxContainer"]
+margin_top = 154.0
+margin_right = 400.0
+margin_bottom = 174.0
+text = "5. Query DLC"
 
-[connection signal="pressed" from="VBoxContainer/InitButton" to="." method="_on_init_pressed"]
-[connection signal="pressed" from="VBoxContainer/LoginButton" to="." method="_on_login_pressed"]
-[connection signal="pressed" from="VBoxContainer/CheckLicenseButton" to="." method="_on_check_license_pressed"]
-[connection signal="pressed" from="VBoxContainer/QueryDLCButton" to="." method="_on_query_dlc_pressed"]
+[node name="CloudSaveButton" type="Button" parent="VBoxContainer"]
+margin_top = 178.0
+margin_right = 400.0
+margin_bottom = 198.0
+text = "6. Get Archive List"
+
+[node name="HSeparator3" type="HSeparator" parent="VBoxContainer"]
+margin_top = 202.0
+margin_right = 400.0
+margin_bottom = 206.0
+
+[node name="AchievementLabel" type="Label" parent="VBoxContainer"]
+margin_top = 210.0
+margin_right = 400.0
+margin_bottom = 224.0
+text = "-- Achievement Tests --"
+align = 1
+
+[node name="UnlockAchievementButton" type="Button" parent="VBoxContainer"]
+margin_top = 228.0
+margin_right = 400.0
+margin_bottom = 248.0
+text = "7. Unlock Achievement (test)"
+
+[node name="IncrementAchievementButton" type="Button" parent="VBoxContainer"]
+margin_top = 252.0
+margin_right = 400.0
+margin_bottom = 272.0
+text = "8. Increment Achievement (+1)"
+
+[node name="ShowAchievementsButton" type="Button" parent="VBoxContainer"]
+margin_top = 276.0
+margin_right = 400.0
+margin_bottom = 296.0
+text = "9. Show Achievements Page"
+
+[node name="HSeparator4" type="HSeparator" parent="VBoxContainer"]
+margin_top = 300.0
+margin_right = 400.0
+margin_bottom = 304.0
+
+[node name="LogLabel" type="Label" parent="VBoxContainer"]
+margin_top = 308.0
+margin_right = 400.0
+margin_bottom = 508.0
+rect_min_size = Vector2( 400, 200 )
+text = "[Log output will appear here]"
+autowrap = true
+
+[connection signal="pressed" from="VBoxContainer/InitButton" to="." method="_on_InitButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/LoginButton" to="." method="_on_LoginButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/LogoutButton" to="." method="_on_LogoutButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/LicenseButton" to="." method="_on_LicenseButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/DLCButton" to="." method="_on_DLCButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/CloudSaveButton" to="." method="_on_CloudSaveButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/UnlockAchievementButton" to="." method="_on_UnlockAchievementButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/IncrementAchievementButton" to="." method="_on_IncrementAchievementButton_pressed"]
+[connection signal="pressed" from="VBoxContainer/ShowAchievementsButton" to="." method="_on_ShowAchievementsButton_pressed"]

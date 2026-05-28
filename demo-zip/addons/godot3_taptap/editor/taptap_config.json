@@ -1,0 +1,8 @@
+{
+	"client_token": "",
+	"encryption_key": "TapTapz9mdoNZSItSxJOvG",
+	"_comments": {
+		"client_token": "从 TapTap 开发者中心获取的 Client Token（明文）",
+		"encryption_key": "用于加密 Token 的密钥，可通过 generate_random_key.gd 生成"
+	}
+}

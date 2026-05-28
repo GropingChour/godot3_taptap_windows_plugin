@@ -152,6 +152,11 @@ func _ready():
 		# 用户资料信号
 		singleton.connect("onGetUserProfileSuccess", self, "_onGetUserProfileSuccess")
 		singleton.connect("onGetUserProfileFailed", self, "_onGetUserProfileFailed")
+		# 成就系统信号
+		singleton.connect("onAchievementUnlockSuccess", self, "_onAchievementUnlockSuccess")
+		singleton.connect("onAchievementUnlockFailed", self, "_onAchievementUnlockFailed")
+		singleton.connect("onAchievementIncrementSuccess", self, "_onAchievementIncrementSuccess")
+		singleton.connect("onAchievementIncrementFailed", self, "_onAchievementIncrementFailed")
 		
 		# 设置父节点，让 C++ 层可以创建 HTTPRequest 等节点
 		if isWindows:
@@ -1256,6 +1261,44 @@ func deleteArchive(archiveUuid: String) -> void:
 	#   onDeleteArchiveFailed: 删除失败
 	if not singleton: return
 	singleton.deleteArchive(archiveUuid)
+
+#region 成就系统
+# 成就系统信号定义
+signal onAchievementUnlockSuccess(achievement_data)
+func _onAchievementUnlockSuccess(achievement_data: Dictionary):
+	yield(get_tree(), "idle_frame")
+	emit_signal("onAchievementUnlockSuccess", achievement_data)
+
+signal onAchievementUnlockFailed(error_data)
+func _onAchievementUnlockFailed(error_data: Dictionary):
+	yield(get_tree(), "idle_frame")
+	lastErrorMessage = error_data.get("message", "未知错误")
+	emit_signal("onAchievementUnlockFailed", error_data)
+
+signal onAchievementIncrementSuccess(achievement_data)
+func _onAchievementIncrementSuccess(achievement_data: Dictionary):
+	yield(get_tree(), "idle_frame")
+	emit_signal("onAchievementIncrementSuccess", achievement_data)
+
+signal onAchievementIncrementFailed(error_data)
+func _onAchievementIncrementFailed(error_data: Dictionary):
+	yield(get_tree(), "idle_frame")
+	lastErrorMessage = error_data.get("message", "未知错误")
+	emit_signal("onAchievementIncrementFailed", error_data)
+
+# 成就系统API方法
+func unlockAchievement(achievementId: String) -> void:
+	if not singleton: return
+	singleton.unlockAchievement(achievementId)
+
+func incrementAchievement(achievementId: String, steps: int) -> void:
+	if not singleton: return
+	singleton.incrementAchievement(achievementId, steps)
+
+func showAchievements() -> void:
+	if not singleton: return
+	singleton.showAchievements()
+#endregion
 
 func getArchiveCover(archiveUuid: String, archiveFileId: String) -> void:
 	# 获取指定存档的封面图片

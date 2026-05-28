@@ -1,13 +1,17 @@
 #include "godot3taptap.h"
-#include "OS.hpp"
-#include "String.hpp"
+#include "ZipArchiver.h"
 #include "Directory.hpp"
+#include "OS.hpp"
+#include "ProjectSettings.hpp"
+#include "String.hpp"
 #include "taptap_api.h"
 #include "taptap_cloudsave.h"
-#include "miniz.h"
+#include "taptap_achievement.h"
 #include <cstring>
+#include <cstdio>  // For sprintf_s
 #include <sstream>
 #include <windows.h> // For ShellExecuteA, GetModuleFileNameA, etc.
+
 
 using namespace godot;
 
@@ -15,8 +19,15 @@ using namespace godot;
 Godot3Taptap *Godot3Taptap::_singleton = nullptr;
 int64_t Godot3Taptap::next_request_id = 1;
 
+
+
 // 懒初始化 Dictionary，避免静态初始化顺序问题
-Dictionary& Godot3Taptap::getDownloadPathsMap() {
+Dictionary &Godot3Taptap::getDownloadPathsMap() {
+  static Dictionary instance;
+  return instance;
+}
+
+Dictionary &Godot3Taptap::getTempFilesMap() {
   static Dictionary instance;
   return instance;
 }
@@ -57,6 +68,10 @@ void Godot3Taptap::_register_methods() {
   // 工具方法
   register_method("showTip", &Godot3Taptap::showTip);
   register_method("restartApp", &Godot3Taptap::restartApp);
+  
+  // ZIP文件保留控制
+  register_method("setKeepTempZipFiles", &Godot3Taptap::setKeepTempZipFiles);
+  register_method("isKeepTempZipFiles", &Godot3Taptap::isKeepTempZipFiles);
 
   // SDK 生命周期管理
   register_method("onUpdate", &Godot3Taptap::onUpdate);
@@ -73,6 +88,11 @@ void Godot3Taptap::_register_methods() {
   register_method("updateArchive", &Godot3Taptap::updateArchive);
   register_method("deleteArchive", &Godot3Taptap::deleteArchive);
   register_method("getArchiveCover", &Godot3Taptap::getArchiveCover);
+
+  // 成就系统
+  register_method("unlockAchievement", &Godot3Taptap::unlockAchievement);
+  register_method("incrementAchievement", &Godot3Taptap::incrementAchievement);
+  register_method("showAchievements", &Godot3Taptap::showAchievements);
 
   // 信号定义
   register_signal<Godot3Taptap>("onInitSuccess");
@@ -140,17 +160,33 @@ void Godot3Taptap::_register_methods() {
                                 GODOT_VARIANT_TYPE_POOL_BYTE_ARRAY);
   register_signal<Godot3Taptap>("onGetArchiveCoverFailed", "error_data",
                                 GODOT_VARIANT_TYPE_DICTIONARY);
+
+  // 成就系统信号
+  register_signal<Godot3Taptap>("onAchievementUnlockSuccess", "achievement_data",
+                                GODOT_VARIANT_TYPE_DICTIONARY);
+  register_signal<Godot3Taptap>("onAchievementUnlockFailed", "error_data",
+                                GODOT_VARIANT_TYPE_DICTIONARY);
+  register_signal<Godot3Taptap>("onAchievementIncrementSuccess", "achievement_data",
+                                GODOT_VARIANT_TYPE_DICTIONARY);
+  register_signal<Godot3Taptap>("onAchievementIncrementFailed", "error_data",
+                                GODOT_VARIANT_TYPE_DICTIONARY);
 }
 
 Godot3Taptap::Godot3Taptap()
     : is_initialized(false), parent_node(nullptr),
-      http_request_profile(nullptr) {
+      http_request_profile(nullptr), zip_archiver(nullptr),
+      keep_temp_zip_files(false) {
   if (_singleton == nullptr) {
     _singleton = this;
   }
 }
 
 Godot3Taptap::~Godot3Taptap() {
+  if (zip_archiver) {
+    zip_archiver->free();
+    zip_archiver = nullptr;
+  }
+  
   if (_singleton == this) {
     _singleton = nullptr;
   }
@@ -158,6 +194,12 @@ Godot3Taptap::~Godot3Taptap() {
 
 void Godot3Taptap::_init() {
   Godot::print("Godot3Taptap singleton initialized");
+  
+  // Initialize ZIP archiver
+  zip_archiver = ZipArchiver::_new();
+  zip_archiver->_init();
+  // Enable debug logging for ZIP operations
+  zip_archiver->setDebugEnabled(true);
 }
 
 Godot3Taptap *Godot3Taptap::get_singleton() { return _singleton; }
@@ -187,15 +229,14 @@ void Godot3Taptap::OnAuthorizeFinished(TapEventID eventID, void *data) {
     printDebug(String("Token type: ") + String(response->token_type));
     printDebug(String("Scope: ") + String(response->scope));
     printDebug(String("KID: ") + _singleton->mac_token_kid);
-    printDebug(String("MAC algorithm: ") +
-                 _singleton->mac_token_mac_algorithm);
+    printDebug(String("MAC algorithm: ") + _singleton->mac_token_mac_algorithm);
     printDebug(String("MAC key length: ") +
-                 String::num_int64(_singleton->mac_token_mac_key.length()));
+               String::num_int64(_singleton->mac_token_mac_key.length()));
 
     // 打印 MAC key 的前几个字符（不完整显示以保护安全）
     if (_singleton->mac_token_mac_key.length() > 10) {
       printDebug(String("MAC key (first 10 chars): ") +
-                   _singleton->mac_token_mac_key.substr(0, 10) + "...");
+                 _singleton->mac_token_mac_key.substr(0, 10) + "...");
     }
 
     _singleton->emit_signal("onLoginSuccess");
@@ -276,6 +317,26 @@ void Godot3Taptap::OnCloudSaveCreate(TapEventID eventID, void *data) {
     String json_str = json->print(result);
     _singleton->emit_signal("onCreateArchiveFailed", json_str);
   }
+  
+  // 清理临时ZIP文件（无论成功或失败）
+  int64_t requestId = response->request_id;
+  Dictionary &tempFilesMap = getTempFilesMap();
+  if (tempFilesMap.has(requestId)) {
+    String tempFilePath = tempFilesMap[requestId];
+    
+    // 检查是否应该保留临时文件（用于调试）
+    if (_singleton->keep_temp_zip_files) {
+      printDebug("[Debug] Retaining temp ZIP for debugging: " + tempFilePath);
+    } else {
+      printDebug("[Cleanup] Deleting temporary file: " + tempFilePath);
+      if (deleteRecursive(tempFilePath)) {
+        printDebug("[Cleanup] Successfully deleted: " + tempFilePath);
+      } else {
+        printDebug("[Cleanup] Failed to delete or file already removed: " + tempFilePath);
+      }
+    }
+    tempFilesMap.erase(requestId);
+  }
 }
 
 void Godot3Taptap::OnCloudSaveUpdate(TapEventID eventID, void *data) {
@@ -307,6 +368,20 @@ void Godot3Taptap::OnCloudSaveUpdate(TapEventID eventID, void *data) {
     JSON *json = JSON::get_singleton();
     String json_str = json->print(result);
     _singleton->emit_signal("onUpdateArchiveFailed", json_str);
+  }
+  
+  // 清理临时ZIP文件（无论成功或失败）
+  int64_t requestId = response->request_id;
+  Dictionary &tempFilesMap = getTempFilesMap();
+  if (tempFilesMap.has(requestId)) {
+    String tempFilePath = tempFilesMap[requestId];
+    printDebug("[Cleanup] Deleting temporary file: " + tempFilePath);
+    if (deleteRecursive(tempFilePath)) {
+      printDebug("[Cleanup] Successfully deleted: " + tempFilePath);
+    } else {
+      printDebug("[Cleanup] Failed to delete or file already removed: " + tempFilePath);
+    }
+    tempFilesMap.erase(requestId);
   }
 }
 
@@ -400,32 +475,33 @@ void Godot3Taptap::OnCloudSaveGetData(TapEventID eventID, void *data) {
       memcpy(w.ptr(), response->data, response->size);
     }
     result["data"] = data_array;
-    
+
     // 检查是否需要自动保存和解压
     int64_t requestId = response->request_id;
-    Dictionary& pathsMap = _singleton->getDownloadPathsMap();
+    Dictionary &pathsMap = _singleton->getDownloadPathsMap();
     if (pathsMap.has(requestId)) {
       String localPath = pathsMap[requestId];
       printDebug("Auto-saving downloaded data to: " + localPath);
-      
+
       // 检查数据是否是ZIP格式（检查魔数：PK）
       bool isZip = false;
       if (response->size >= 4) {
-        const unsigned char* bytes = (const unsigned char*)response->data;
+        const unsigned char *bytes = (const unsigned char *)response->data;
         isZip = (bytes[0] == 0x50 && bytes[1] == 0x4B); // "PK" magic number
       }
-      
+
       if (isZip) {
         printDebug("Detected ZIP format, extracting...");
         // 解压到目标路径
-        if (unzipFromBytes(data_array, localPath)) {
+        if (_singleton && _singleton->zip_archiver && 
+            _singleton->zip_archiver->unzipFromBytes(data_array, localPath)) {
           printDebug("Successfully extracted archive to: " + localPath);
           result["extracted"] = true;
           result["extract_path"] = localPath;
         } else {
           printDebug("Failed to extract archive, saving as raw file");
           // 解压失败，保存为原始文件
-          File* file = File::_new();
+          File *file = File::_new();
           file->open(localPath + ".zip", File::WRITE);
           file->store_buffer(data_array);
           file->close();
@@ -436,14 +512,14 @@ void Godot3Taptap::OnCloudSaveGetData(TapEventID eventID, void *data) {
       } else {
         // 不是ZIP，直接保存
         printDebug("Not a ZIP file, saving as raw data");
-        File* file = File::_new();
+        File *file = File::_new();
         file->open(localPath, File::WRITE);
         file->store_buffer(data_array);
         file->close();
         file->free();
         result["saved_path"] = localPath;
       }
-      
+
       // 清理映射
       pathsMap.erase(requestId);
     }
@@ -457,14 +533,14 @@ void Godot3Taptap::OnCloudSaveGetData(TapEventID eventID, void *data) {
     result["success"] = false;
     result["code"] = response->error->code;
     result["message"] = String(response->error->message);
-    
+
     // 清理映射
     int64_t requestId = response->request_id;
-    Dictionary& pathsMap = _singleton->getDownloadPathsMap();
+    Dictionary &pathsMap = _singleton->getDownloadPathsMap();
     if (pathsMap.has(requestId)) {
       pathsMap.erase(requestId);
     }
-    
+
     // 转换为 JSON 字符串
     JSON *json = JSON::get_singleton();
     String json_str = json->print(result);
@@ -506,24 +582,31 @@ Dictionary Godot3Taptap::createArchiveDataDict(const TapCloudSaveInfo *info) {
 
   if (info) {
     dict["uuid"] = String(info->uuid);
-    dict["file_id"] = String(info->file_id);
+    dict["fileId"] = String(info->file_id);
     dict["name"] = String(info->name);
-    dict["save_size"] = info->save_size;
-    dict["cover_size"] = info->cover_size;
+    dict["saveSize"] = info->save_size;
+    dict["coverSize"] = info->cover_size;
     dict["summary"] = info->summary ? String(info->summary) : String("");
     dict["extra"] = info->extra ? String(info->extra) : String("");
     dict["playtime"] = info->playtime;
-    dict["created_time"] = info->created_time;
-    dict["modified_time"] = info->modified_time;
+    dict["createdTime"] = info->created_time;
+    dict["modifiedTime"] = info->modified_time;
   }
 
   return dict;
 }
 // ==================== 调试打印工具 ====================
 
-void Godot3Taptap::printDebug(const String& message) {
-#ifdef DEBUG_ENABLED
+void Godot3Taptap::printDebug(const String &message) {
+#if defined(_DEBUG) || defined(DEBUG_ENABLED)
   Godot::print(message);
+#endif
+}
+
+void Godot3Taptap::printDebugVerbose(const String &message) {
+#if defined(_DEBUG) || defined(DEBUG_ENABLED)
+  // Verbose logs add a [VERBOSE] prefix to make them easily identifiable
+  Godot::print(String("[VERBOSE] ") + message);
 #endif
 }
 
@@ -574,7 +657,7 @@ String Godot3Taptap::getDecryptKey() {
 
   // Fallback: use default key
   printDebug(String("Using default decrypt key (config not found: ") +
-               config_path + ")");
+             config_path + ")");
   return String("TapTapz9mdoNZSItSxJOvG");
 }
 
@@ -703,6 +786,10 @@ bool Godot3Taptap::initSdk(String clientId, String clientToken, bool enableLog,
     TapSDK_RegisterCallback(TapEventID::CloudSaveGetData, OnCloudSaveGetData);
     TapSDK_RegisterCallback(TapEventID::CloudSaveGetCover, OnCloudSaveGetCover);
 
+    // Register Achievement callbacks
+    TapSDK_RegisterCallback(TapEventID::AchievementUnlock, OnAchievementUnlock);
+    TapSDK_RegisterCallback(TapEventID::AchievementIncrement, OnAchievementIncrement);
+
     // Emit success signal
     emit_signal("onInitSuccess");
     break;
@@ -754,7 +841,7 @@ String Godot3Taptap::generateMacSignature(const String &method,
   printDebug("nonce: " + nonce);
   printDebug("timestamp: " + String::num_int64(timestamp));
   printDebug("mac_key length: " +
-               String::num_int64(mac_token_mac_key.length()));
+             String::num_int64(mac_token_mac_key.length()));
   printDebug("================================================");
 
   // 构建 MAC 签名的基础字符串
@@ -780,7 +867,7 @@ String Godot3Taptap::generateMacSignature(const String &method,
 
   // 调试：打印签名输入
   printDebug("Normalized request string length: " +
-               String::num_int64(normalized_request.length()));
+             String::num_int64(normalized_request.length()));
   String hex_str = "Normalized request (hex): ";
   for (size_t i = 0; i < normalized_request.length() && i < 200; i++) {
     char buf[4];
@@ -890,6 +977,14 @@ void Godot3Taptap::fetchUserProfile() {
   if (!is_initialized) {
     Godot::print_error("SDK not initialized", "fetchUserProfile", __FILE__,
                        __LINE__);
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = "SDK not initialized";
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", "SDK not initialized");
     return;
   }
@@ -897,6 +992,14 @@ void Godot3Taptap::fetchUserProfile() {
   if (mac_token_kid.empty() || mac_token_mac_key.empty()) {
     Godot::print_error("User not logged in or MAC token not available",
                        "fetchUserProfile", __FILE__, __LINE__);
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = "User not logged in";
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", "User not logged in");
     return;
   }
@@ -904,9 +1007,48 @@ void Godot3Taptap::fetchUserProfile() {
   if (!parent_node) {
     Godot::print_error("Parent node not set. Call setParentNode() first",
                        "fetchUserProfile", __FILE__, __LINE__);
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = "Parent node not set";
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", "Parent node not set");
     return;
   }
+
+  // ==================== 缓存检查 ====================
+  // 尝试加载缓存
+  Dictionary cached = loadProfileCache();
+  bool has_cache = !cached.empty() && cached.has("cache_timestamp");
+  bool cache_valid = false;
+
+  if (has_cache) {
+    int64_t cache_timestamp = cached["cache_timestamp"];
+    cache_valid = !isCacheExpired(cache_timestamp);
+
+    if (cache_valid) {
+      // 缓存有效，立即返回缓存数据
+      printDebug("[Profile Cache] Using valid cache, emitting success");
+      cached_user_profile = cached;
+      emit_signal("onGetUserProfileSuccess", cached);
+      // 不发起新的请求，直接返回
+      return;
+    } else {
+      // 缓存过期，先返回旧缓存（如果有），然后尝试更新
+      printDebug("[Profile Cache] Cache expired, returning old data and "
+                 "attempting update");
+      cached_user_profile = cached;
+      emit_signal("onGetUserProfileSuccess", cached);
+      // 继续执行下面的代码以更新缓存
+    }
+  } else {
+    printDebug("[Profile Cache] No cache found, fetching from API");
+  }
+
+  // ==================== 发起 API 请求 ====================
 
   // 构建请求参数
   String url =
@@ -920,12 +1062,12 @@ void Godot3Taptap::fetchUserProfile() {
   // 打印时间信息以供调试
   Dictionary time_dict = OS::get_singleton()->get_datetime(true); // true = UTC
   printDebug("Current UTC timestamp: " + String::num_int64(timestamp));
-  printDebug("Current UTC time: " + String::num_int64(time_dict["year"]) +
-               "-" + String::num_int64(time_dict["month"]) + "-" +
-               String::num_int64(time_dict["day"]) + " " +
-               String::num_int64(time_dict["hour"]) + ":" +
-               String::num_int64(time_dict["minute"]) + ":" +
-               String::num_int64(time_dict["second"]));
+  printDebug("Current UTC time: " + String::num_int64(time_dict["year"]) + "-" +
+             String::num_int64(time_dict["month"]) + "-" +
+             String::num_int64(time_dict["day"]) + " " +
+             String::num_int64(time_dict["hour"]) + ":" +
+             String::num_int64(time_dict["minute"]) + ":" +
+             String::num_int64(time_dict["second"]));
 
   String nonce = String::num_int64(timestamp) + "_" +
                  String::num(OS::get_singleton()->get_ticks_msec());
@@ -939,6 +1081,14 @@ void Godot3Taptap::fetchUserProfile() {
   if (mac_signature.empty()) {
     Godot::print_error("Failed to generate MAC signature", "fetchUserProfile",
                        __FILE__, __LINE__);
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = "Failed to generate MAC signature";
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", "Failed to generate MAC signature");
     return;
   }
@@ -1006,6 +1156,14 @@ void Godot3Taptap::_on_profile_request_completed(int result, int response_code,
         "HTTP request failed with result: " + String::num_int64(result);
     Godot::print_error(error_msg, "_on_profile_request_completed", __FILE__,
                        __LINE__);
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = error_msg;
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", error_msg);
     return;
   }
@@ -1026,6 +1184,14 @@ void Godot3Taptap::_on_profile_request_completed(int result, int response_code,
         ", body: " + response_text_temp;
     Godot::print_error(error_msg, "_on_profile_request_completed", __FILE__,
                        __LINE__);
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = error_msg;
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", error_msg);
     return;
   }
@@ -1040,12 +1206,28 @@ void Godot3Taptap::_on_profile_request_completed(int result, int response_code,
         "Failed to parse JSON: " + parse_result->get_error_string();
     Godot::print_error(error_msg, "_on_profile_request_completed", __FILE__,
                        __LINE__);
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = error_msg;
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", error_msg);
     return;
   }
 
   Variant result_data = parse_result->get_result();
   if (result_data.get_type() != Variant::DICTIONARY) {
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = "Response is not a dictionary";
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", "Response is not a dictionary");
     return;
   }
@@ -1055,12 +1237,28 @@ void Godot3Taptap::_on_profile_request_completed(int result, int response_code,
   // TapTap API 返回格式: { "data": {...}, "success": true, "now": timestamp }
   // GDScript 层期望直接访问 profile.name，所以提取 data 节点
   if (!response.has("data")) {
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = "Response missing 'data' field";
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed", "Response missing 'data' field");
     return;
   }
 
   Variant data_variant = response["data"];
   if (data_variant.get_type() != Variant::DICTIONARY) {
+    // 即使失败也尝试返回 open_id
+    Dictionary error_data;
+    error_data["error"] = "Response 'data' is not a dictionary";
+    char openid_buffer[256] = {0};
+    if (TapUser_GetOpenID(openid_buffer)) {
+      error_data["openId"] = String(openid_buffer);
+    }
+    cached_user_profile = error_data;
     emit_signal("onGetUserProfileFailed",
                 "Response 'data' is not a dictionary");
     return;
@@ -1074,8 +1272,11 @@ void Godot3Taptap::_on_profile_request_completed(int result, int response_code,
     profile["openId"] = String(openid_buffer);
   }
 
-  // 保存到缓存
+  // 保存到缓存（内存）
   cached_user_profile = profile;
+
+  // 保存到磁盘缓存
+  saveProfileCache(profile);
 
   emit_signal("onGetUserProfileSuccess", profile);
 }
@@ -1083,6 +1284,128 @@ void Godot3Taptap::_on_profile_request_completed(int result, int response_code,
 Dictionary Godot3Taptap::getUserProfile() {
   // 同步返回缓存的用户资料
   return cached_user_profile;
+}
+
+// ==================== Profile Cache Helpers ====================
+
+Dictionary Godot3Taptap::loadProfileCache() {
+  Dictionary result;
+
+  // 使用 user:// 路径
+  String cache_path = "user://taptap_profile_cache.json";
+  String global_cache_path =
+      ProjectSettings::get_singleton()->globalize_path(cache_path);
+
+  printDebug("[Profile Cache] Loading cache from: " + global_cache_path);
+
+  File *file = File::_new();
+  if (!file->file_exists(cache_path)) {
+    printDebug("[Profile Cache] Cache file does not exist");
+    file->free();
+    return result;
+  }
+
+  Error err = file->open(cache_path, File::READ);
+  if (err != Error::OK) {
+    Godot::print_error("Failed to open cache file: " +
+                           String::num_int64((int64_t)err),
+                       "loadProfileCache", __FILE__, __LINE__);
+    file->free();
+    return result;
+  }
+
+  String json_text = file->get_as_text();
+  file->close();
+  file->free();
+
+  if (json_text.empty()) {
+    printDebug("[Profile Cache] Cache file is empty");
+    return result;
+  }
+
+  // 解析 JSON
+  JSON *json = JSON::get_singleton();
+  Ref<JSONParseResult> parse_result = json->parse(json_text);
+
+  if (parse_result->get_error() != Error::OK) {
+    Godot::print_error("Failed to parse cache JSON: " +
+                           parse_result->get_error_string(),
+                       "loadProfileCache", __FILE__, __LINE__);
+    return result;
+  }
+
+  Variant data = parse_result->get_result();
+  if (data.get_type() != Variant::DICTIONARY) {
+    Godot::print_error("Cache data is not a dictionary", "loadProfileCache",
+                       __FILE__, __LINE__);
+    return result;
+  }
+
+  result = data;
+  printDebug("[Profile Cache] Successfully loaded cache with " +
+             String::num_int64(result.size()) + " fields");
+
+  return result;
+}
+
+void Godot3Taptap::saveProfileCache(const Dictionary &profile) {
+  if (profile.empty()) {
+    printDebug("[Profile Cache] Profile is empty, skipping save");
+    return;
+  }
+
+  // 创建缓存数据，包含时间戳
+  Dictionary cache_data;
+  Array keys = profile.keys();
+  for (int i = 0; i < keys.size(); i++) {
+    cache_data[keys[i]] = profile[keys[i]];
+  }
+
+  // 添加当前时间戳（秒）
+  int64_t current_time = OS::get_singleton()->get_unix_time();
+  cache_data["cache_timestamp"] = current_time;
+
+  // 转换为 JSON
+  JSON *json = JSON::get_singleton();
+  String json_text = json->print(cache_data);
+
+  // 使用 user:// 路径
+  String cache_path = "user://taptap_profile_cache.json";
+  String global_cache_path =
+      ProjectSettings::get_singleton()->globalize_path(cache_path);
+
+  printDebug("[Profile Cache] Saving cache to: " + global_cache_path);
+
+  File *file = File::_new();
+  Error err = file->open(cache_path, File::WRITE);
+  if (err != Error::OK) {
+    Godot::print_error("Failed to open cache file for writing: " +
+                           String::num_int64((int64_t)err),
+                       "saveProfileCache", __FILE__, __LINE__);
+    file->free();
+    return;
+  }
+
+  file->store_string(json_text);
+  file->close();
+  file->free();
+
+  printDebug("[Profile Cache] Successfully saved cache at timestamp: " +
+             String::num_int64(current_time));
+}
+
+bool Godot3Taptap::isCacheExpired(int64_t cache_timestamp) {
+  // 缓存过期时间：24小时 = 86400秒
+  const int64_t CACHE_EXPIRATION_SECONDS = 86400;
+
+  int64_t current_time = OS::get_singleton()->get_unix_time();
+  int64_t elapsed = current_time - cache_timestamp;
+
+  bool expired = elapsed >= CACHE_EXPIRATION_SECONDS;
+  printDebug("[Profile Cache] Cache age: " + String::num_int64(elapsed) +
+             "s, expired: " + (expired ? "true" : "false"));
+
+  return expired;
 }
 
 void Godot3Taptap::logoutThenRestart() {
@@ -1223,10 +1546,56 @@ void Godot3Taptap::restartApp() {
   exit(0);
 }
 
+void Godot3Taptap::setKeepTempZipFiles(bool keep) {
+  keep_temp_zip_files = keep;
+  printDebug(String("[TapTap] Keep temp ZIP files: ") + (keep ? "enabled" : "disabled"));
+}
+
+bool Godot3Taptap::isKeepTempZipFiles() const {
+  return keep_temp_zip_files;
+}
+
 // ==================== 云存档 ====================
 
 void Godot3Taptap::createArchive(Dictionary metadata, String archiveFilePath,
                                  String archiveCoverPath) {
+  // ===== 打印传入参数 =====
+  printDebugVerbose("========================================");
+  printDebugVerbose("[createArchive] Method called with parameters:");
+  printDebugVerbose("  archiveFilePath: " + archiveFilePath);
+  printDebugVerbose("  archiveCoverPath: " + archiveCoverPath);
+  printDebugVerbose("  metadata keys: " + String::num_int64(metadata.size()));
+
+  // 打印 metadata 内容
+  Array keys = metadata.keys();
+  for (int i = 0; i < keys.size(); i++) {
+    String key = keys[i];
+    Variant value = metadata[key];
+    String valueStr;
+    switch (value.get_type()) {
+    case Variant::STRING:
+      valueStr = "\"" + value.operator String() + "\"";
+      break;
+    case Variant::INT:
+      valueStr = String::num_int64(value.operator int64_t());
+      break;
+    case Variant::REAL:
+      valueStr = String::num_real(value.operator real_t());
+      break;
+    case Variant::BOOL:
+      valueStr = value.operator bool() ? "true" : "false";
+      break;
+    case Variant::NIL:
+      valueStr = "null";
+      break;
+    default:
+      valueStr = "<complex type>";
+    }
+    printDebugVerbose("  metadata[\"" + key + "\"] = " + valueStr);
+  }
+  printDebugVerbose("========================================");
+  // ===== 参数日志结束 =====
+
   if (!is_initialized) {
     Godot::print_error("SDK not initialized", "createArchive", __FILE__,
                        __LINE__);
@@ -1240,24 +1609,43 @@ void Godot3Taptap::createArchive(Dictionary metadata, String archiveFilePath,
   }
 
   // 检查archiveFilePath是目录还是文件
-  Directory* dir = Directory::_new();
-  File* file = File::_new();
-  String actualFilePath = archiveFilePath;
+  Directory *dir = Directory::_new();
+  File *file = File::_new();
+
+  // 将 Godot 路径（user://）转换为系统全局路径
+  String globalArchivePath = archiveFilePath;
+  if (archiveFilePath.begins_with("user://") ||
+      archiveFilePath.begins_with("res://")) {
+    globalArchivePath =
+        ProjectSettings::get_singleton()->globalize_path(archiveFilePath);
+    printDebug("[Path-createArchive] Converted Godot path to global path:");
+    printDebug("[Path-createArchive]   Original: " + archiveFilePath);
+    printDebug("[Path-createArchive]   Global: " + globalArchivePath);
+  }
+
+  String actualFilePath = globalArchivePath;
   String tempZipPath;
   bool needsCleanup = false;
-  
-  if (dir->dir_exists(archiveFilePath)) {
+
+  if (dir->dir_exists(globalArchivePath)) {
     // 是目录，需要先压缩
     // 去除路径末尾的斜杠，避免双斜杠问题
-    String cleanPath = archiveFilePath;
+    String cleanPath = globalArchivePath;
     while (cleanPath.ends_with("/") || cleanPath.ends_with("\\")) {
       cleanPath = cleanPath.substr(0, cleanPath.length() - 1);
     }
+    // 清理路径中的特殊字符 [ ] 以避免Windows文件系统问题
+    cleanPath = cleanPath.replace("[", "_").replace("]", "_");
     tempZipPath = cleanPath + ".cloudsave.zip";
     printDebug("Detected directory, compressing to: " + tempZipPath);
+
+    // 关键修复：在printDebug之后重新创建String，避免Godot::print破坏CharString缓存
+    String safeArchivePath(globalArchivePath.utf8().get_data());
+    String safeTempZipPath(tempZipPath.utf8().get_data());
     
-    if (!zipDirectory(archiveFilePath, tempZipPath)) {
-      Godot::print_error("Failed to compress directory to ZIP", "createArchive", __FILE__, __LINE__);
+    if (!zip_archiver || !zip_archiver->zipDirectory(safeArchivePath, safeTempZipPath)) {
+      Godot::print_error("Failed to compress directory to ZIP", "createArchive",
+                         __FILE__, __LINE__);
       Dictionary error;
       error["code"] = -1;
       error["message"] = String("Failed to compress directory");
@@ -1268,11 +1656,13 @@ void Godot3Taptap::createArchive(Dictionary metadata, String archiveFilePath,
       file->free();
       return;
     }
-    
+
     actualFilePath = tempZipPath;
     needsCleanup = true;
-  } else if (!file->file_exists(archiveFilePath)) {
-    Godot::print_error("Archive file or directory does not exist: " + archiveFilePath, "createArchive", __FILE__, __LINE__);
+  } else if (!file->file_exists(globalArchivePath)) {
+    Godot::print_error("Archive file or directory does not exist: " +
+                           globalArchivePath,
+                       "createArchive", __FILE__, __LINE__);
     Dictionary error;
     error["code"] = -1;
     error["message"] = String("Archive file or directory does not exist");
@@ -1283,7 +1673,7 @@ void Godot3Taptap::createArchive(Dictionary metadata, String archiveFilePath,
     file->free();
     return;
   }
-  
+
   dir->free();
   file->free();
 
@@ -1301,6 +1691,142 @@ void Godot3Taptap::createArchive(Dictionary metadata, String archiveFilePath,
   int playtime =
       metadata.has("playtime") ? metadata["playtime"].operator int() : 0;
 
+  // 为空值提供默认值
+  if (summary.empty()) {
+    summary = "Cloud Save";
+    printDebug("[Metadata] summary is empty, using default: \"Cloud Save\"");
+  }
+
+  // ===== Metadata 验证 =====
+  printDebug("[Metadata Validation] Starting validation...");
+  printDebug("[Metadata Validation]   name: " + name);
+  printDebug("[Metadata Validation]   summary: " + summary);
+  printDebug("[Metadata Validation]   extra: " + extra);
+  printDebug("[Metadata Validation]   playtime: " +
+             String::num_int64(playtime));
+
+  // 验证 name：不允许空，不允许汉字，60字节以内
+  if (name.empty()) {
+    Godot::print_error("Metadata validation failed: 'name' cannot be empty",
+                       "createArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] =
+        String("Invalid metadata: 'name' is required and cannot be empty");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onCreateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  CharString nameUtf8 = name.utf8();
+  int nameByteLen = nameUtf8.length();
+  printDebug("[Metadata Validation]   name byte length: " +
+             String::num_int64(nameByteLen));
+
+  if (nameByteLen > 60) {
+    Godot::print_error(
+        "Metadata validation failed: 'name' exceeds 60 bytes (current: " +
+            String::num_int64(nameByteLen) + " bytes)",
+        "createArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] =
+        String("Invalid metadata: 'name' must be 60 bytes or less (UTF-8)");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onCreateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  // 检查 name 是否包含汉字（中文字符）
+  bool hasChineseChar = false;
+  for (int i = 0; i < name.length(); i++) {
+    wchar_t c = name[i];
+    // CJK Unified Ideographs: U+4E00 to U+9FFF
+    // CJK Extension A: U+3400 to U+4DBF
+    if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)) {
+      hasChineseChar = true;
+      break;
+    }
+  }
+
+  if (hasChineseChar) {
+    Godot::print_error(
+        "Metadata validation failed: 'name' cannot contain Chinese characters",
+        "createArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] = String(
+        "Invalid metadata: 'name' must not contain Chinese characters (汉字)");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onCreateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  // 验证 summary：500字节以内
+  CharString summaryUtf8 = summary.utf8();
+  int summaryByteLen = summaryUtf8.length();
+  printDebug("[Metadata Validation]   summary byte length: " +
+             String::num_int64(summaryByteLen));
+
+  if (summaryByteLen > 500) {
+    Godot::print_error(
+        "Metadata validation failed: 'summary' exceeds 500 bytes (current: " +
+            String::num_int64(summaryByteLen) + " bytes)",
+        "createArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] =
+        String("Invalid metadata: 'summary' must be 500 bytes or less (UTF-8)");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onCreateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  // 验证 extra：允许空，1000字节以内
+  if (!extra.empty()) {
+    CharString extraUtf8 = extra.utf8();
+    int extraByteLen = extraUtf8.length();
+    printDebug("[Metadata Validation]   extra byte length: " +
+               String::num_int64(extraByteLen));
+
+    if (extraByteLen > 1000) {
+      Godot::print_error(
+          "Metadata validation failed: 'extra' exceeds 1000 bytes (current: " +
+              String::num_int64(extraByteLen) + " bytes)",
+          "createArchive", __FILE__, __LINE__);
+      Dictionary error;
+      error["code"] = -1;
+      error["message"] = String(
+          "Invalid metadata: 'extra' must be 1000 bytes or less (UTF-8)");
+      JSON *json = JSON::get_singleton();
+      String json_str = json->print(error);
+      emit_signal("onCreateArchiveFailed", json_str);
+      if (needsCleanup && !tempZipPath.empty()) {
+        deleteRecursive(tempZipPath);
+      }
+      return;
+    }
+  }
+
+  printDebug("[Metadata Validation] All validations passed");
+  // ===== Metadata 验证结束 =====
+
   // 设置请求参数 - 使用alloc_c_string()确保字符串生命周期正确
   request.name = name.alloc_c_string();
   request.summary = summary.alloc_c_string();
@@ -1311,8 +1837,9 @@ void Godot3Taptap::createArchive(Dictionary metadata, String archiveFilePath,
       archiveCoverPath.empty() ? nullptr : archiveCoverPath.alloc_c_string();
 
   // 发起异步请求
+  int64_t currentRequestId = next_request_id++;
   TapCloudSave_Result result =
-      TapCloudSave_AsyncCreate(TapCloudSave(), next_request_id++, &request);
+      TapCloudSave_AsyncCreate(TapCloudSave(), currentRequestId, &request);
 
   if (result != TapCloudSave_Result_OK) {
     Godot::print_error(String("Failed to create archive, error code: ") +
@@ -1324,19 +1851,22 @@ void Godot3Taptap::createArchive(Dictionary metadata, String archiveFilePath,
     JSON *json = JSON::get_singleton();
     String json_str = json->print(error);
     emit_signal("onCreateArchiveFailed", json_str);
-    
+
     // 清理临时ZIP文件
     if (needsCleanup && !tempZipPath.empty()) {
-      deleteRecursive(tempZipPath);
+      if (keep_temp_zip_files) {
+        printDebug("[Debug] Retaining temp ZIP for debugging: " + tempZipPath);
+      } else {
+        deleteRecursive(tempZipPath);
+      }
     }
   } else {
-    // 注意：成功时需要在回调中清理临时文件
-    // 我们可以在回调中通过检查文件名是否包含.cloudsave.zip来判断是否需要清理
     printDebug("Create archive request sent successfully");
-    if (needsCleanup) {
-      printDebug("Note: Temporary ZIP file created, will be cleaned up after upload: " + tempZipPath);
-      // TODO: 在回调成功后删除临时文件
-      // 可以考虑维护一个临时文件列表或者在metadata中添加标记
+    // 保存临时文件路径，以便在回调中清理
+    if (needsCleanup && !tempZipPath.empty()) {
+      getTempFilesMap()[currentRequestId] = tempZipPath;
+      printDebug("[Cleanup] Registered temporary file for cleanup: " + tempZipPath +
+                 " (request_id: " + String::num_int64(currentRequestId) + ")");
     }
   }
 }
@@ -1394,7 +1924,8 @@ void Godot3Taptap::downloadArchiveData(String archiveUuid, String archiveFileId,
   int64_t currentRequestId = next_request_id++;
   if (!localArchivePath.empty()) {
     getDownloadPathsMap()[currentRequestId] = localArchivePath;
-    printDebug("Stored download path for request_id " + String::num_int64(currentRequestId) + ": " + localArchivePath);
+    printDebug("Stored download path for request_id " +
+               String::num_int64(currentRequestId) + ": " + localArchivePath);
   }
 
   // 发起异步请求
@@ -1411,9 +1942,9 @@ void Godot3Taptap::downloadArchiveData(String archiveUuid, String archiveFileId,
     JSON *json = JSON::get_singleton();
     String json_str = json->print(error);
     emit_signal("onDownloadArchiveDataFailed", json_str);
-    
+
     // 清理映射
-    Dictionary& pathsMap = getDownloadPathsMap();
+    Dictionary &pathsMap = getDownloadPathsMap();
     if (pathsMap.has(currentRequestId)) {
       pathsMap.erase(currentRequestId);
     }
@@ -1423,6 +1954,44 @@ void Godot3Taptap::downloadArchiveData(String archiveUuid, String archiveFileId,
 void Godot3Taptap::updateArchive(String archiveUuid, Dictionary metadata,
                                  String archiveFilePath,
                                  String archiveCoverPath) {
+  // ===== 打印传入参数 =====
+  printDebugVerbose("========================================");
+  printDebugVerbose("[updateArchive] Method called with parameters:");
+  printDebugVerbose("  archiveUuid: " + archiveUuid);
+  printDebugVerbose("  archiveFilePath: " + archiveFilePath);
+  printDebugVerbose("  archiveCoverPath: " + archiveCoverPath);
+  printDebugVerbose("  metadata keys: " + String::num_int64(metadata.size()));
+
+  // 打印 metadata 内容
+  Array keys = metadata.keys();
+  for (int i = 0; i < keys.size(); i++) {
+    String key = keys[i];
+    Variant value = metadata[key];
+    String valueStr;
+    switch (value.get_type()) {
+    case Variant::STRING:
+      valueStr = "\"" + value.operator String() + "\"";
+      break;
+    case Variant::INT:
+      valueStr = String::num_int64(value.operator int64_t());
+      break;
+    case Variant::REAL:
+      valueStr = String::num_real(value.operator real_t());
+      break;
+    case Variant::BOOL:
+      valueStr = value.operator bool() ? "true" : "false";
+      break;
+    case Variant::NIL:
+      valueStr = "null";
+      break;
+    default:
+      valueStr = "<complex type>";
+    }
+    printDebugVerbose("  metadata[\"" + key + "\"] = " + valueStr);
+  }
+  printDebugVerbose("========================================");
+  // ===== 参数日志结束 =====
+
   if (!is_initialized) {
     Godot::print_error("SDK not initialized", "updateArchive", __FILE__,
                        __LINE__);
@@ -1436,24 +2005,43 @@ void Godot3Taptap::updateArchive(String archiveUuid, Dictionary metadata,
   }
 
   // 检查archiveFilePath是目录还是文件
-  Directory* dir = Directory::_new();
-  File* file = File::_new();
-  String actualFilePath = archiveFilePath;
+  Directory *dir = Directory::_new();
+  File *file = File::_new();
+
+  // 将 Godot 路径（user://）转换为系统全局路径
+  String globalArchivePath = archiveFilePath;
+  if (archiveFilePath.begins_with("user://") ||
+      archiveFilePath.begins_with("res://")) {
+    globalArchivePath =
+        ProjectSettings::get_singleton()->globalize_path(archiveFilePath);
+    printDebug("[Path-updateArchive] Converted Godot path to global path:");
+    printDebug("[Path-updateArchive]   Original: " + archiveFilePath);
+    printDebug("[Path-updateArchive]   Global: " + globalArchivePath);
+  }
+
+  String actualFilePath = globalArchivePath;
   String tempZipPath;
   bool needsCleanup = false;
-  
-  if (dir->dir_exists(archiveFilePath)) {
+
+  if (dir->dir_exists(globalArchivePath)) {
     // 是目录，需要先压缩
     // 去除路径末尾的斜杠，避免双斜杠问题
-    String cleanPath = archiveFilePath;
+    String cleanPath = globalArchivePath;
     while (cleanPath.ends_with("/") || cleanPath.ends_with("\\")) {
       cleanPath = cleanPath.substr(0, cleanPath.length() - 1);
     }
+    // 清理路径中的特殊字符 [ ] 以避免Windows文件系统问题
+    cleanPath = cleanPath.replace("[", "_").replace("]", "_");
     tempZipPath = cleanPath + ".cloudsave.zip";
     printDebug("Detected directory, compressing to: " + tempZipPath);
+
+    // 关键修复：在printDebug之后重新创建String，避免Godot::print破坏CharString缓存
+    String safeArchivePath(globalArchivePath.utf8().get_data());
+    String safeTempZipPath(tempZipPath.utf8().get_data());
     
-    if (!zipDirectory(archiveFilePath, tempZipPath)) {
-      Godot::print_error("Failed to compress directory to ZIP", "updateArchive", __FILE__, __LINE__);
+    if (!zip_archiver || !zip_archiver->zipDirectory(safeArchivePath, safeTempZipPath)) {
+      Godot::print_error("Failed to compress directory to ZIP", "updateArchive",
+                         __FILE__, __LINE__);
       Dictionary error;
       error["code"] = -1;
       error["message"] = String("Failed to compress directory");
@@ -1464,11 +2052,13 @@ void Godot3Taptap::updateArchive(String archiveUuid, Dictionary metadata,
       file->free();
       return;
     }
-    
+
     actualFilePath = tempZipPath;
     needsCleanup = true;
-  } else if (!file->file_exists(archiveFilePath)) {
-    Godot::print_error("Archive file or directory does not exist: " + archiveFilePath, "updateArchive", __FILE__, __LINE__);
+  } else if (!file->file_exists(globalArchivePath)) {
+    Godot::print_error("Archive file or directory does not exist: " +
+                           globalArchivePath,
+                       "updateArchive", __FILE__, __LINE__);
     Dictionary error;
     error["code"] = -1;
     error["message"] = String("Archive file or directory does not exist");
@@ -1479,7 +2069,7 @@ void Godot3Taptap::updateArchive(String archiveUuid, Dictionary metadata,
     file->free();
     return;
   }
-  
+
   dir->free();
   file->free();
 
@@ -1497,6 +2087,142 @@ void Godot3Taptap::updateArchive(String archiveUuid, Dictionary metadata,
   int playtime =
       metadata.has("playtime") ? metadata["playtime"].operator int() : 0;
 
+  // 为空值提供默认值
+  if (summary.empty()) {
+    summary = "Cloud Save";
+    printDebug("[Metadata] summary is empty, using default: \"Cloud Save\"");
+  }
+
+  // ===== Metadata 验证 =====
+  printDebug("[Metadata Validation] Starting validation...");
+  printDebug("[Metadata Validation]   name: " + name);
+  printDebug("[Metadata Validation]   summary: " + summary);
+  printDebug("[Metadata Validation]   extra: " + extra);
+  printDebug("[Metadata Validation]   playtime: " +
+             String::num_int64(playtime));
+
+  // 验证 name：不允许空，不允许汉字，60字节以内
+  if (name.empty()) {
+    Godot::print_error("Metadata validation failed: 'name' cannot be empty",
+                       "updateArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] =
+        String("Invalid metadata: 'name' is required and cannot be empty");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onUpdateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  CharString nameUtf8 = name.utf8();
+  int nameByteLen = nameUtf8.length();
+  printDebug("[Metadata Validation]   name byte length: " +
+             String::num_int64(nameByteLen));
+
+  if (nameByteLen > 60) {
+    Godot::print_error(
+        "Metadata validation failed: 'name' exceeds 60 bytes (current: " +
+            String::num_int64(nameByteLen) + " bytes)",
+        "updateArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] =
+        String("Invalid metadata: 'name' must be 60 bytes or less (UTF-8)");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onUpdateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  // 检查 name 是否包含汉字（中文字符）
+  bool hasChineseChar = false;
+  for (int i = 0; i < name.length(); i++) {
+    wchar_t c = name[i];
+    // CJK Unified Ideographs: U+4E00 to U+9FFF
+    // CJK Extension A: U+3400 to U+4DBF
+    if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)) {
+      hasChineseChar = true;
+      break;
+    }
+  }
+
+  if (hasChineseChar) {
+    Godot::print_error(
+        "Metadata validation failed: 'name' cannot contain Chinese characters",
+        "updateArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] = String(
+        "Invalid metadata: 'name' must not contain Chinese characters (汉字)");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onUpdateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  // 验证 summary：500字节以内
+  CharString summaryUtf8 = summary.utf8();
+  int summaryByteLen = summaryUtf8.length();
+  printDebug("[Metadata Validation]   summary byte length: " +
+             String::num_int64(summaryByteLen));
+
+  if (summaryByteLen > 500) {
+    Godot::print_error(
+        "Metadata validation failed: 'summary' exceeds 500 bytes (current: " +
+            String::num_int64(summaryByteLen) + " bytes)",
+        "updateArchive", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] =
+        String("Invalid metadata: 'summary' must be 500 bytes or less (UTF-8)");
+    JSON *json = JSON::get_singleton();
+    String json_str = json->print(error);
+    emit_signal("onUpdateArchiveFailed", json_str);
+    if (needsCleanup && !tempZipPath.empty()) {
+      deleteRecursive(tempZipPath);
+    }
+    return;
+  }
+
+  // 验证 extra：允许空，1000字节以内
+  if (!extra.empty()) {
+    CharString extraUtf8 = extra.utf8();
+    int extraByteLen = extraUtf8.length();
+    printDebug("[Metadata Validation]   extra byte length: " +
+               String::num_int64(extraByteLen));
+
+    if (extraByteLen > 1000) {
+      Godot::print_error(
+          "Metadata validation failed: 'extra' exceeds 1000 bytes (current: " +
+              String::num_int64(extraByteLen) + " bytes)",
+          "updateArchive", __FILE__, __LINE__);
+      Dictionary error;
+      error["code"] = -1;
+      error["message"] = String(
+          "Invalid metadata: 'extra' must be 1000 bytes or less (UTF-8)");
+      JSON *json = JSON::get_singleton();
+      String json_str = json->print(error);
+      emit_signal("onUpdateArchiveFailed", json_str);
+      if (needsCleanup && !tempZipPath.empty()) {
+        deleteRecursive(tempZipPath);
+      }
+      return;
+    }
+  }
+
+  printDebug("[Metadata Validation] All validations passed");
+  // ===== Metadata 验证结束 =====
+
   // 设置请求参数
   request.uuid = archiveUuid.alloc_c_string();
   request.name = name.alloc_c_string();
@@ -1508,8 +2234,9 @@ void Godot3Taptap::updateArchive(String archiveUuid, Dictionary metadata,
       archiveCoverPath.empty() ? nullptr : archiveCoverPath.alloc_c_string();
 
   // 发起异步请求
+  int64_t currentRequestId = next_request_id++;
   TapCloudSave_Result result =
-      TapCloudSave_AsyncUpdate(TapCloudSave(), next_request_id++, &request);
+      TapCloudSave_AsyncUpdate(TapCloudSave(), currentRequestId, &request);
 
   if (result != TapCloudSave_Result_OK) {
     Godot::print_error(String("Failed to update archive, error code: ") +
@@ -1521,15 +2248,22 @@ void Godot3Taptap::updateArchive(String archiveUuid, Dictionary metadata,
     JSON *json = JSON::get_singleton();
     String json_str = json->print(error);
     emit_signal("onUpdateArchiveFailed", json_str);
-    
+
     // 清理临时ZIP文件
     if (needsCleanup && !tempZipPath.empty()) {
-      deleteRecursive(tempZipPath);
+      if (keep_temp_zip_files) {
+        printDebug("[Debug] Retaining temp ZIP for debugging: " + tempZipPath);
+      } else {
+        deleteRecursive(tempZipPath);
+      }
     }
   } else {
     printDebug("Update archive request sent successfully");
-    if (needsCleanup) {
-      printDebug("Note: Temporary ZIP file created, will be cleaned up after upload: " + tempZipPath);
+    // 保存临时文件路径，以便在回调中清理
+    if (needsCleanup && !tempZipPath.empty()) {
+      getTempFilesMap()[currentRequestId] = tempZipPath;
+      printDebug("[Cleanup] Registered temporary file for cleanup: " + tempZipPath +
+                 " (request_id: " + String::num_int64(currentRequestId) + ")");
     }
   }
 }
@@ -1599,6 +2333,179 @@ void Godot3Taptap::getArchiveCover(String archiveUuid, String archiveFileId) {
   }
 }
 
+// ==================== 成就系统 ====================
+
+// 解锁成就回调
+void Godot3Taptap::OnAchievementUnlock(TapEventID eventID, void* data) {
+  if (!Godot3Taptap::_singleton || eventID != TapEventID::AchievementUnlock) {
+    return;
+  }
+
+  TapAchievementUnlockResponse* response = (TapAchievementUnlockResponse*)data;
+
+  Dictionary result;
+  result["request_id"] = response->request_id;
+
+  if (response->error == nullptr) {
+    // 解锁请求成功
+    result["success"] = true;
+    if (response->achievement != nullptr) {
+      Dictionary achievement;
+      achievement["id"] = String(response->achievement->id);
+      achievement["name"] = String(response->achievement->name);
+      achievement["current_steps"] = (int64_t)response->achievement->current_steps;
+      achievement["newly_unlocked"] = response->achievement->newly_unlocked;
+      result["achievement"] = achievement;
+    }
+    if (response->platinum_achievement != nullptr) {
+      Dictionary platinum;
+      platinum["id"] = String(response->platinum_achievement->id);
+      platinum["name"] = String(response->platinum_achievement->name);
+      platinum["current_steps"] = (int64_t)response->platinum_achievement->current_steps;
+      platinum["newly_unlocked"] = response->platinum_achievement->newly_unlocked;
+      result["platinum_achievement"] = platinum;
+    }
+    Godot::print(String("Achievement unlock success: ") + 
+                 (response->achievement ? String(response->achievement->name) : String("unknown")));
+    _singleton->emit_signal("onAchievementUnlockSuccess", result);
+  } else {
+    // 解锁请求失败
+    result["success"] = false;
+    result["code"] = response->error->code;
+    result["message"] = String(response->error->message);
+    Godot::print_error(String("Achievement unlock failed: ") + String(response->error->message),
+                       "OnAchievementUnlock", __FILE__, __LINE__);
+    _singleton->emit_signal("onAchievementUnlockFailed", result);
+  }
+}
+
+// 分步成就增长回调
+void Godot3Taptap::OnAchievementIncrement(TapEventID eventID, void* data) {
+  if (!Godot3Taptap::_singleton || eventID != TapEventID::AchievementIncrement) {
+    return;
+  }
+
+  TapAchievementIncrementResponse* response = (TapAchievementIncrementResponse*)data;
+
+  Dictionary result;
+  result["request_id"] = response->request_id;
+
+  if (response->error == nullptr) {
+    // 步数增加成功
+    result["success"] = true;
+    if (response->achievement != nullptr) {
+      Dictionary achievement;
+      achievement["id"] = String(response->achievement->id);
+      achievement["name"] = String(response->achievement->name);
+      achievement["current_steps"] = (int64_t)response->achievement->current_steps;
+      achievement["newly_unlocked"] = response->achievement->newly_unlocked;
+      result["achievement"] = achievement;
+    }
+    if (response->platinum_achievement != nullptr) {
+      Dictionary platinum;
+      platinum["id"] = String(response->platinum_achievement->id);
+      platinum["name"] = String(response->platinum_achievement->name);
+      platinum["current_steps"] = (int64_t)response->platinum_achievement->current_steps;
+      platinum["newly_unlocked"] = response->platinum_achievement->newly_unlocked;
+      result["platinum_achievement"] = platinum;
+    }
+    Godot::print(String("Achievement increment success: ") + 
+                 (response->achievement ? String(response->achievement->name) : String("unknown")));
+    _singleton->emit_signal("onAchievementIncrementSuccess", result);
+  } else {
+    // 步数增加失败
+    result["success"] = false;
+    result["code"] = response->error->code;
+    result["message"] = String(response->error->message);
+    Godot::print_error(String("Achievement increment failed: ") + String(response->error->message),
+                       "OnAchievementIncrement", __FILE__, __LINE__);
+    _singleton->emit_signal("onAchievementIncrementFailed", result);
+  }
+}
+
+// 解锁成就
+void Godot3Taptap::unlockAchievement(String achievementId) {
+  if (!is_initialized) {
+    Godot::print_error("SDK not initialized. Please call initSdk first.",
+                       "unlockAchievement", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] = String("SDK not initialized");
+    emit_signal("onAchievementUnlockFailed", error);
+    return;
+  }
+
+  TapAchievementUnlockRequest req = {};
+  req.achievement_id = achievementId.alloc_c_string();
+
+  TapSDK_Result ret = TapAchievement_AsyncUnlock(
+      TapAchievement(), next_request_id++, &req);
+
+  if (ret != TapSDK_Result_OK) {
+    Godot::print_error(String("TapAchievement_AsyncUnlock failed, ret=") + 
+                           String::num_int64(ret),
+                       "unlockAchievement", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = ret;
+    error["message"] = String("Failed to initiate achievement unlock request");
+    emit_signal("onAchievementUnlockFailed", error);
+  } else {
+    Godot::print(String("Achievement unlock request sent for: ") + achievementId);
+  }
+}
+
+// 分步成就增长步数
+void Godot3Taptap::incrementAchievement(String achievementId, int steps) {
+  if (!is_initialized) {
+    Godot::print_error("SDK not initialized. Please call initSdk first.",
+                       "incrementAchievement", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = -1;
+    error["message"] = String("SDK not initialized");
+    emit_signal("onAchievementIncrementFailed", error);
+    return;
+  }
+
+  TapAchievementIncrementRequest req = {};
+  req.achievement_id = achievementId.alloc_c_string();
+  req.steps = (uint64_t)steps;
+
+  TapSDK_Result ret = TapAchievement_AsyncIncrement(
+      TapAchievement(), next_request_id++, &req);
+
+  if (ret != TapSDK_Result_OK) {
+    Godot::print_error(String("TapAchievement_AsyncIncrement failed, ret=") + 
+                           String::num_int64(ret),
+                       "incrementAchievement", __FILE__, __LINE__);
+    Dictionary error;
+    error["code"] = ret;
+    error["message"] = String("Failed to initiate achievement increment request");
+    emit_signal("onAchievementIncrementFailed", error);
+  } else {
+    Godot::print(String("Achievement increment request sent for: ") + achievementId + 
+                 String(", steps: ") + String::num_int64(steps));
+  }
+}
+
+// 打开成就展示页
+void Godot3Taptap::showAchievements() {
+  if (!is_initialized) {
+    Godot::print_error("SDK not initialized. Please call initSdk first.",
+                       "showAchievements", __FILE__, __LINE__);
+    return;
+  }
+
+  TapSDK_Result ret = TapAchievement_ShowAchievements(TapAchievement());
+
+  if (ret != TapSDK_Result_OK) {
+    Godot::print_error(String("TapAchievement_ShowAchievements failed, ret=") + 
+                           String::num_int64(ret),
+                       "showAchievements", __FILE__, __LINE__);
+  } else {
+    Godot::print("Achievement page opened successfully");
+  }
+}
+
 // SDK 生命周期管理
 void Godot3Taptap::onUpdate() {
   // 处理 SDK 回调事件，应该在游戏主循环的每帧调用
@@ -1620,10 +2527,10 @@ void Godot3Taptap::shutdown() {
 // ============================================================================
 
 // 递归删除文件或文件夹
-bool Godot3Taptap::deleteRecursive(const String& path) {
-  Directory* dir = Directory::_new();
-  File* file = File::_new();
-  
+bool Godot3Taptap::deleteRecursive(const String &path) {
+  Directory *dir = Directory::_new();
+  File *file = File::_new();
+
   if (dir->dir_exists(path)) {
     // 是目录，递归删除
     if (dir->open(path) != Error::OK) {
@@ -1632,13 +2539,13 @@ bool Godot3Taptap::deleteRecursive(const String& path) {
       file->free();
       return false;
     }
-    
+
     dir->list_dir_begin(true, true); // skipNavigational=true, skipHidden=true
     String fileName = dir->get_next();
-    
+
     while (fileName != "") {
       String fullPath = path + "/" + fileName;
-      
+
       if (dir->current_is_dir()) {
         // 递归删除子目录
         if (!deleteRecursive(fullPath)) {
@@ -1655,12 +2562,12 @@ bool Godot3Taptap::deleteRecursive(const String& path) {
           return false;
         }
       }
-      
+
       fileName = dir->get_next();
     }
-    
+
     dir->list_dir_end();
-    
+
     // 删除空目录
     if (dir->remove(path) != Error::OK) {
       printDebug("Failed to delete directory: " + path);
@@ -1668,10 +2575,10 @@ bool Godot3Taptap::deleteRecursive(const String& path) {
       file->free();
       return false;
     }
-    
+
   } else if (file->file_exists(path)) {
     // 是文件，直接删除
-    Directory* parentDir = Directory::_new();
+    Directory *parentDir = Directory::_new();
     if (parentDir->remove(path) != Error::OK) {
       printDebug("Failed to delete file: " + path);
       parentDir->free();
@@ -1681,267 +2588,8 @@ bool Godot3Taptap::deleteRecursive(const String& path) {
     }
     parentDir->free();
   }
-  
+
   dir->free();
   file->free();
   return true;
-}
-
-// 递归压缩目录内容到ZIP
-bool Godot3Taptap::zipDirectoryRecursive(void* zipArchive, const String& basePath, const String& currentPath) {
-  mz_zip_archive* zip = (mz_zip_archive*)zipArchive;
-  Directory* dir = Directory::_new();
-  File* file = File::_new();
-  
-  printDebug("Processing directory: " + currentPath);
-  
-  if (dir->open(currentPath) != Error::OK) {
-    Godot::print_error("Failed to open directory: " + currentPath, "zipDirectoryRecursive", __FILE__, __LINE__);
-    printDebug("Failed to open directory: " + currentPath);
-    dir->free();
-    file->free();
-    return false;
-  }
-  
-  dir->list_dir_begin(true, true);
-  String fileName = dir->get_next();
-  
-  while (fileName != "") {
-    String fullPath = currentPath + "/" + fileName;
-    String relativePath = fullPath.substr(basePath.length() + 1, fullPath.length() - basePath.length() - 1); // +1 for the '/'
-    
-    if (dir->current_is_dir()) {
-      // 递归处理子目录
-      if (!zipDirectoryRecursive(zip, basePath, fullPath)) {
-        dir->free();
-        file->free();
-        return false;
-      }
-    } else {
-      // 添加文件到ZIP
-      file->open(fullPath, File::READ);
-      if (file->is_open()) {
-        PoolByteArray fileData = file->get_buffer(file->get_len());
-        file->close();
-        
-        // 使用UTF-8编码的相对路径
-        CharString pathUtf8 = relativePath.utf8();
-        const char* archiveName = pathUtf8.get_data();
-        
-        // 添加文件到ZIP，压缩级别设置为6 (默认)
-        printDebug("Adding file: " + relativePath + " (" + String::num_int64(fileData.size()) + " bytes)");
-        if (!mz_zip_writer_add_mem(zip, archiveName, 
-                                   fileData.read().ptr(), fileData.size(), 
-                                   MZ_DEFAULT_COMPRESSION)) {
-          int mz_error = mz_zip_get_last_error(zip);
-          const char* error_str = mz_zip_get_error_string(static_cast<mz_zip_error>(mz_error));
-          Godot::print_error("Failed to add file to ZIP: " + relativePath + ", miniz error: " + String(error_str), "zipDirectoryRecursive", __FILE__, __LINE__);
-          printDebug("Failed to add file to ZIP: " + relativePath);
-          printDebug("Miniz error code: " + String::num_int64(mz_error));
-          printDebug("Miniz error: " + String(error_str));
-          dir->free();
-          file->free();
-          return false;
-        }
-        
-        printDebug("Added to ZIP: " + relativePath);
-      } else {
-        Godot::print_error("Failed to open file: " + fullPath, "zipDirectoryRecursive", __FILE__, __LINE__);
-        printDebug("Failed to open file for reading: " + fullPath);
-        dir->free();
-        file->free();
-        return false;
-      }
-    }
-    
-    fileName = dir->get_next();
-  }
-  
-  dir->list_dir_end();
-  dir->free();
-  file->free();
-  return true;
-}
-
-// 将目录压缩为ZIP文件
-bool Godot3Taptap::zipDirectory(const String& sourceDirPath, const String& zipFilePath) {
-  printDebug("=== Starting ZIP compression ===");
-  printDebug("Source directory: " + sourceDirPath);
-  printDebug("Target ZIP file: " + zipFilePath);
-  
-  Directory* dir = Directory::_new();
-  
-  // 检查源目录是否存在
-  if (!dir->dir_exists(sourceDirPath)) {
-    Godot::print_error("Source directory does not exist: " + sourceDirPath, "zipDirectory", __FILE__, __LINE__);
-    printDebug("Source directory does not exist: " + sourceDirPath);
-    dir->free();
-    return false;
-  }
-  
-  printDebug("Source directory exists, checking contents...");
-  
-  // 初始化ZIP writer
-  mz_zip_archive zip;
-  memset(&zip, 0, sizeof(zip));
-  
-  CharString zipPathUtf8 = zipFilePath.utf8();
-  printDebug("Initializing ZIP writer for: " + zipFilePath);
-  printDebug("UTF-8 path length: " + String::num_int64(zipPathUtf8.length()));
-  
-  if (!mz_zip_writer_init_file(&zip, zipPathUtf8.get_data(), 0)) {
-    int mz_error = mz_zip_get_last_error(&zip);
-    const char* error_str = mz_zip_get_error_string(static_cast<mz_zip_error>(mz_error));
-    Godot::print_error("Failed to create ZIP file: " + zipFilePath + ", miniz error: " + String(error_str), "zipDirectory", __FILE__, __LINE__);
-    printDebug("Failed to create ZIP file: " + zipFilePath);
-    printDebug("Miniz error code: " + String::num_int64(mz_error));
-    printDebug("Miniz error: " + String(error_str));
-    dir->free();
-    return false;
-  }
-  
-  printDebug("Creating ZIP archive: " + zipFilePath);
-  
-  // 递归压缩目录
-  bool success = zipDirectoryRecursive(&zip, sourceDirPath, sourceDirPath);
-  
-  // 完成ZIP写入
-  printDebug("Finalizing ZIP archive...");
-  if (!mz_zip_writer_finalize_archive(&zip)) {
-    int mz_error = mz_zip_get_last_error(&zip);
-    const char* error_str = mz_zip_get_error_string(static_cast<mz_zip_error>(mz_error));
-    Godot::print_error("Failed to finalize ZIP archive, miniz error: " + String(error_str), "zipDirectory", __FILE__, __LINE__);
-    printDebug("Failed to finalize ZIP archive");
-    printDebug("Miniz error code: " + String::num_int64(mz_error));
-    printDebug("Miniz error: " + String(error_str));
-    success = false;
-  }
-  
-  mz_zip_writer_end(&zip);
-  dir->free();
-  
-  if (success) {
-    File* checkFile = File::_new();
-    int64_t fileSize = 0;
-    if (checkFile->file_exists(zipFilePath)) {
-      checkFile->open(zipFilePath, File::READ);
-      fileSize = checkFile->get_len();
-      checkFile->close();
-    }
-    checkFile->free();
-    printDebug("Successfully created ZIP archive: " + zipFilePath + " (" + String::num_int64(fileSize) + " bytes)");
-    printDebug("=== ZIP compression completed ===");
-  } else {
-    printDebug("=== ZIP compression FAILED ===");
-  }
-  
-  return success;
-}
-
-// 从字节数组解压ZIP到目录
-bool Godot3Taptap::unzipFromBytes(const PoolByteArray& zipData, const String& destDirPath) {
-  Directory* dir = Directory::_new();
-  File* file = File::_new();
-  
-  // 确保目标目录存在
-  if (!dir->dir_exists(destDirPath)) {
-    if (dir->make_dir_recursive(destDirPath) != Error::OK) {
-      printDebug("Failed to create destination directory: " + destDirPath);
-      dir->free();
-      file->free();
-      return false;
-    }
-  }
-  
-  // 初始化ZIP reader
-  mz_zip_archive zip;
-  memset(&zip, 0, sizeof(zip));
-  
-  if (!mz_zip_reader_init_mem(&zip, zipData.read().ptr(), zipData.size(), 0)) {
-    printDebug("Failed to initialize ZIP reader");
-    dir->free();
-    file->free();
-    return false;
-  }
-  
-  printDebug("Extracting ZIP to: " + destDirPath);
-  
-  // 获取ZIP中的文件数量
-  int fileCount = (int)mz_zip_reader_get_num_files(&zip);
-  printDebug("ZIP contains " + String::num_int64(fileCount) + " files");
-  
-  bool success = true;
-  
-  for (int i = 0; i < fileCount; i++) {
-    mz_zip_archive_file_stat fileStat;
-    if (!mz_zip_reader_file_stat(&zip, i, &fileStat)) {
-      printDebug("Failed to get file stat for index: " + String::num_int64(i));
-      success = false;
-      break;
-    }
-    
-    String fileName = String(fileStat.m_filename);
-    
-    // 跳过目录条目
-    if (fileStat.m_is_directory) {
-      continue;
-    }
-    
-    // 构建完整的输出路径
-    String outputPath = destDirPath + "/" + fileName;
-    
-    // 确保文件的父目录存在
-    int lastSlash = fileName.find_last("/");
-    if (lastSlash >= 0) {
-      String parentDir = destDirPath + "/" + fileName.substr(0, lastSlash);
-      if (!dir->dir_exists(parentDir)) {
-        if (dir->make_dir_recursive(parentDir) != Error::OK) {
-          printDebug("Failed to create directory: " + parentDir);
-          success = false;
-          break;
-        }
-      }
-    }
-    
-    // 解压文件到内存
-    size_t uncompSize;
-    void* pData = mz_zip_reader_extract_to_heap(&zip, i, &uncompSize, 0);
-    if (!pData) {
-      printDebug("Failed to extract file: " + fileName);
-      success = false;
-      break;
-    }
-    
-    // 写入文件
-    file->open(outputPath, File::WRITE);
-    if (!file->is_open()) {
-      printDebug("Failed to create output file: " + outputPath);
-      mz_free(pData);
-      success = false;
-      break;
-    }
-    
-    PoolByteArray fileData;
-    fileData.resize(uncompSize);
-    {
-      PoolByteArray::Write w = fileData.write();
-      memcpy(w.ptr(), pData, uncompSize);
-    }
-    
-    file->store_buffer(fileData);
-    file->close();
-    mz_free(pData);
-    
-    printDebug("Extracted: " + fileName);
-  }
-  
-  mz_zip_reader_end(&zip);
-  dir->free();
-  file->free();
-  
-  if (success) {
-    printDebug("Successfully extracted ZIP to: " + destDirPath);
-  }
-  
-  return success;
 }

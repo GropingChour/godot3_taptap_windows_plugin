@@ -18,8 +18,11 @@
 #include <Crypto.hpp>
 #include "../sdk/taptap_api.h"
 #include "../sdk/taptap_cloudsave.h"
+#include "../sdk/taptap_achievement.h"
 
 namespace godot {
+
+class ZipArchiver;  // Forward declaration
 
 class Godot3Taptap : public Object {
     GODOT_CLASS(Godot3Taptap, Object)
@@ -42,6 +45,12 @@ private:
     // Cached user profile data
     Dictionary cached_user_profile;
     
+    // ZIP archiver instance
+    ZipArchiver* zip_archiver;
+    
+    // ZIP file preservation control
+    bool keep_temp_zip_files;
+    
     // HTTP response handler
     void _on_profile_request_completed(int result, int response_code, PoolStringArray headers, PoolByteArray body);
 
@@ -59,10 +68,15 @@ private:
     static void OnCloudSaveGetData(TapEventID eventID, void* data);
     static void OnCloudSaveGetCover(TapEventID eventID, void* data);
     
+    // Achievement callback helpers
+    static void OnAchievementUnlock(TapEventID eventID, void* data);
+    static void OnAchievementIncrement(TapEventID eventID, void* data);
+    
     // CloudSave helper methods
     static Dictionary createArchiveDataDict(const TapCloudSaveInfo* info);
     static int64_t next_request_id;
     static Dictionary& getDownloadPathsMap();  // 懒初始化的 Dictionary，避免静态初始化问题
+    static Dictionary& getTempFilesMap();  // 用于跟踪需要清理的临时ZIP文件
     
     // Encryption/Decryption helpers
     static String getDecryptKey();
@@ -71,13 +85,18 @@ private:
     // Debug print helper - only prints in debug builds
     static void printDebug(const String& message);
     
+    // Verbose debug print helper - only in DEBUG mode (compile-time)
+    static void printDebugVerbose(const String& message);
+    
     // MAC Token helpers
     String generateMacSignature(const String& method, const String& uri, const String& host, int port, const String& nonce, int64_t timestamp);
     
-    // ZIP压缩/解压 helpers
-    static bool zipDirectory(const String& sourceDirPath, const String& zipFilePath);
-    static bool zipDirectoryRecursive(void* zipArchive, const String& basePath, const String& currentPath);
-    static bool unzipFromBytes(const PoolByteArray& zipData, const String& destDirPath);
+    // Profile cache helpers
+    Dictionary loadProfileCache();
+    void saveProfileCache(const Dictionary& profile);
+    bool isCacheExpired(int64_t timestamp);
+    
+    // ZIP压缩/解压 helper（用于清理临时文件）
     static bool deleteRecursive(const String& path);
 
 public:
@@ -119,6 +138,10 @@ public:
     void showTip(String text);
     void restartApp();
     
+    // ZIP文件保留控制
+    void setKeepTempZipFiles(bool keep);
+    bool isKeepTempZipFiles() const;
+    
     // SDK 生命周期管理
     void onUpdate();  // 每帧调用以处理 SDK 回调
     void shutdown();  // 关闭 SDK 并清理资源
@@ -130,6 +153,11 @@ public:
     void updateArchive(String archiveUuid, Dictionary metadata, String archiveFilePath, String archiveCoverPath = "");
     void deleteArchive(String archiveUuid);
     void getArchiveCover(String archiveUuid, String archiveFileId);
+    
+    // 成就系统
+    void unlockAchievement(String achievementId);
+    void incrementAchievement(String achievementId, int steps);
+    void showAchievements();
 
     // Signals (will be declared in the register_methods)
     // onLoginSuccess

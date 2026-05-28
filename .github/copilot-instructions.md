@@ -10,9 +10,10 @@ This is a **Godot 3.x GDNative C++ plugin** that wraps the TapTap SDK for Window
 
 1. **TapTap Singleton** (`src/taptap.h/cpp`)
    - Single global instance accessible from GDScript as `TapTap`
-   - 23 public methods, 22 signals for async callback communication
+   - 25 public methods (including `onUpdate` and `shutdown` for SDK lifecycle), 22 signals for async callback communication
    - Static callback handlers convert C++ SDK callbacks to Godot signals
    - Must be registered with `singleton=true` in `.gdnlib` file
+   - **SDK Lifecycle**: `onUpdate()` must be called every frame (via `_process`), `shutdown()` called in `_exit_tree()`
 
 2. **GDNative Registration** (`src/gdlibrary.cpp`)
    - Entry points: `godot_gdnative_init`, `godot_nativescript_init`, `godot_gdnative_singleton`
@@ -127,6 +128,8 @@ void TapTap::OnAuthorizeFinished(TapEventID eventID, void* data) {
 3. **Callback crashes**: Always validate `data` pointer in static callbacks before casting
 4. **Signal not received**: Check signal registration in `_register_methods()` - must match exact name
 5. **Clangd errors**: If seeing `-fPIC` errors, rebuild to regenerate `compile_commands.json`
+6. **SDK not receiving callbacks**: Ensure `onUpdate()` is called every frame in `_process()` (Windows only)
+7. **Resource leak on exit**: Always call `shutdown()` in `_exit_tree()` to clean up SDK resources
 
 ## Quick Reference
 
